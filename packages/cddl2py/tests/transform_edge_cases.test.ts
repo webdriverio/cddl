@@ -766,6 +766,44 @@ describe('transform edge cases', () => {
         expect(output).toContain('inline_map: dict[int, Union[int, str]]')
         expect(output).not.toContain('3..255')
 
+        // Named field whose name collides with a native type (colon sets HasCut: true) must stay a class, not a dict
+        const namedFieldAst = [
+            group('message', [
+                property('text', ['int', 'tstr'], { HasCut: true })
+            ]),
+            group('opt-message', [
+                property('text', ['int', 'tstr'], { HasCut: true, Occurrence: { n: 0, m: 1 } })
+            ])
+        ]
+        const typedDictOut = transform(namedFieldAst)
+        expect(typedDictOut).toContain('class Message(TypedDict):')
+        expect(typedDictOut).toContain('text: Union[int, str]')
+        expect(typedDictOut).toContain('class OptMessage(TypedDict):')
+        expect(typedDictOut).toContain('text: NotRequired[Union[int, str]]')
+        expect(typedDictOut).not.toContain('Message = dict[')
+
+        const pydanticOut = transform(namedFieldAst, { pydantic: true })
+        expect(pydanticOut).toContain('class Message(BaseModel):')
+        expect(pydanticOut).toContain('text: Union[int, str]')
+        expect(pydanticOut).toContain('class OptMessage(BaseModel):')
+        expect(pydanticOut).not.toContain('Message = dict[')
+
+        // Explicit arrow map keys (HasCut: false or unbounded occurrence with cut arrow ^=>) still emit dicts
+        const arrowMapOut = transform([
+            group('str-map', [
+                property('text', ['int', 'tstr'], { HasCut: false, Occurrence: { n: 0, m: Infinity } })
+            ]),
+            group('single-arrow-map', [
+                property('text', ['int', 'tstr'], { HasCut: false, Occurrence: { n: 1, m: 1 } })
+            ]),
+            group('cut-arrow-map', [
+                property('text', ['int', 'tstr'], { HasCut: true, Occurrence: { n: 0, m: Infinity } })
+            ])
+        ])
+        expect(arrowMapOut).toContain('StrMap = dict[str, Union[int, str]]')
+        expect(arrowMapOut).toContain('SingleArrowMap = dict[str, Union[int, str]]')
+        expect(arrowMapOut).toContain('CutArrowMap = dict[str, Union[int, str]]')
+
         expect(() => transform([
             {
                 ...array('pair', [unnamedProperty(groupRef('t'))]),

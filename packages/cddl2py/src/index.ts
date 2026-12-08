@@ -148,7 +148,7 @@ function generateGroup (group: Group, ctx: Context): string {
         const prop = props[0]
         const propType = Array.isArray(prop.Type) ? prop.Type : [prop.Type]
         const rangeKey = getRangeKeyRange(prop)
-        if (Object.keys(NATIVE_TYPE_MAP).includes(prop.Name) || rangeKey !== undefined) {
+        if (isSinglePropertyMapKey(prop, propType.length)) {
             const keyType = rangeKey !== undefined
                 ? (isFloatRange(rangeKey) ? 'float' : 'int')
                 : NATIVE_TYPE_MAP[prop.Name]
@@ -499,6 +499,19 @@ function generateField (prop: Property, ctx: Context): string | null {
     return `    ${propName}: ${typeStr}${commentSuffix}`
 }
 
+function isSinglePropertyMapKey (prop: Property, valueCount: number): boolean {
+    if (isUnNamedProperty(prop)) {
+        return false
+    }
+    if (isRangeKeyProperty(prop)) {
+        return true
+    }
+    if (!Object.keys(NATIVE_TYPE_MAP).includes(prop.Name)) {
+        return false
+    }
+    return valueCount === 1 || !prop.HasCut || prop.Occurrence.m === Infinity
+}
+
 function isExtensibleRecordProperty (prop: Property): boolean {
     if (isUnNamedProperty(prop)) {
         return false
@@ -645,18 +658,19 @@ function resolveType (t: PropertyType, ctx: Context, options: ResolveTypeOptions
                 return `Tuple[${items.join(', ')}]`
             }
 
-            const inlineRangeKey = props.length === 1 ? getRangeKeyRange(props[0] as Property) : undefined
-            if (props.length === 1 && (Object.keys(NATIVE_TYPE_MAP).includes((props[0] as Property).Name) || inlineRangeKey !== undefined)) {
+            const inlineProp = props.length === 1 ? props[0] as Property : undefined
+            const inlineRawTypes = inlineProp
+                ? (Array.isArray(inlineProp.Type) ? inlineProp.Type as PropertyType[] : [inlineProp.Type as PropertyType])
+                : []
+            const inlineRangeKey = inlineProp ? getRangeKeyRange(inlineProp) : undefined
+            if (inlineProp && isSinglePropertyMapKey(inlineProp, inlineRawTypes.length)) {
                 const keyType = inlineRangeKey !== undefined
                     ? (isFloatRange(inlineRangeKey) ? 'float' : 'int')
-                    : NATIVE_TYPE_MAP[(props[0] as Property).Name]
+                    : NATIVE_TYPE_MAP[inlineProp.Name]
                 if (keyType === 'Any') {
                     ctx.typingImports.add('Any')
                 }
-                const rawTypes = Array.isArray((props[0] as Property).Type)
-                    ? (props[0] as Property).Type as PropertyType[]
-                    : [(props[0] as Property).Type as PropertyType]
-                const valTypes = rawTypes.map((item) => resolveType(item, ctx, options))
+                const valTypes = inlineRawTypes.map((item) => resolveType(item, ctx, options))
                 const valType = valTypes.length === 1
                     ? valTypes[0]
                     : (ctx.typingImports.add('Union'), `Union[${valTypes.join(', ')}]`)
@@ -945,12 +959,14 @@ function getHardDependencies (assignment: Assignment, assignmentsByName: Map<str
     if (!hasChoices) {
         const props = properties as Property[]
 
-        if (props.length === 1 && (Object.keys(NATIVE_TYPE_MAP).includes(props[0].Name) || isRangeKeyProperty(props[0]))) {
+        if (props.length === 1) {
             const propType = Array.isArray(props[0].Type) ? props[0].Type : [props[0].Type]
-            for (const t of propType) {
-                for (const ref of getTypeReferences(t)) {
-                    if (assignmentsByName.has(ref)) {
-                        deps.add(ref)
+            if (isSinglePropertyMapKey(props[0], propType.length)) {
+                for (const t of propType) {
+                    for (const ref of getTypeReferences(t)) {
+                        if (assignmentsByName.has(ref)) {
+                            deps.add(ref)
+                        }
                     }
                 }
             }
@@ -1219,8 +1235,11 @@ function isConcreteGroupBase (group: Group): boolean {
     }
 
     const properties = group.Properties as Property[]
-    if (properties.length === 1 && (Object.keys(NATIVE_TYPE_MAP).includes(properties[0].Name) || isRangeKeyProperty(properties[0]))) {
-        return false
+    if (properties.length === 1) {
+        const propType = Array.isArray(properties[0].Type) ? properties[0].Type : [properties[0].Type]
+        if (isSinglePropertyMapKey(properties[0], propType.length)) {
+            return false
+        }
     }
 
     return true
