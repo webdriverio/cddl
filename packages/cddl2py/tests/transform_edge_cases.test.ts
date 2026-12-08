@@ -673,4 +673,53 @@ describe('transform edge cases', () => {
         } as any)])
         expect(output).toContain('Payload = bytes')
     })
+
+    it('should decode RFC 8610 byte string literals into Python bytes defaults', () => {
+        const output = transform([
+            group('byte-defaults', [
+                property('hex-null', ['bstr', 'null'], {
+                    Occurrence: { n: 0, m: 1 },
+                    Operator: {
+                        Type: 'default',
+                        Value: { Type: 'literal', Value: "h'00'", IsBytes: true, Unwrapped: false }
+                    }
+                }),
+                property('hex-spaced', 'bstr', {
+                    Occurrence: { n: 0, m: 1 },
+                    Operator: {
+                        Type: 'default',
+                        Value: { Type: 'literal', Value: "h'68 65 6c 6c 6f ff'", IsBytes: true, Unwrapped: false }
+                    }
+                }),
+                property('b64-url', 'bstr', {
+                    Occurrence: { n: 0, m: 1 },
+                    Operator: {
+                        Type: 'default',
+                        Value: { Type: 'literal', Value: "b64'_-8'", IsBytes: true, Unwrapped: false }
+                    }
+                }),
+                property('utf8-raw', 'bstr', {
+                    Occurrence: { n: 0, m: 1 },
+                    Operator: {
+                        Type: 'default',
+                        Value: { Type: 'literal', Value: "'hi\"\\\n'", IsBytes: true, Unwrapped: false }
+                    }
+                }),
+                property('invalid-hex', 'bstr', {
+                    Occurrence: { n: 0, m: 1 },
+                    Operator: {
+                        Type: 'default',
+                        Value: { Type: 'literal', Value: "h'0'", IsBytes: true, Unwrapped: false }
+                    }
+                })
+            ])
+        ], { pydantic: true })
+
+        expect(output).toContain('hex_null: Optional[Union[bytes, None]] = Field(default=b"\\x00")')
+        expect(output).toContain('hex_spaced: Optional[bytes] = Field(default=b"hello\\xff")')
+        expect(output).toContain('b64_url: Optional[bytes] = Field(default=b"\\xff\\xef")')
+        expect(output).toContain('utf8_raw: Optional[bytes] = Field(default=b"hi\\"\\\\\\n")')
+        expect(output).toContain('invalid_hex: Optional[bytes] = None')
+        expect(output).not.toContain('Field(default="h\'')
+    })
 })

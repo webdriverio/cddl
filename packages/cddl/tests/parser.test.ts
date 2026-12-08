@@ -580,4 +580,39 @@ describe('parser', () => {
 
         vi.restoreAllMocks()
     })
+
+    it('handles comments before separators and choice slashes on literal entries', () => {
+        const src = [
+            'root = [0 ; note',
+            '/ 1 ; second note',
+            '/ 2]',
+            'm = {',
+            '  0 ; key note',
+            '  : int,',
+            '  1 ; arrow note',
+            '  ^ ; cut note',
+            '  => tstr',
+            '}',
+            'g = (0 ; choice note',
+            '// 1)',
+        ].join('\n') + '\n'
+        vi.spyOn(fs, 'readFileSync').mockReturnValue(src)
+        const p = new Parser('foo.cddl')
+        const [root, m, g] = p.parse() as any[]
+
+        expect(root.Values).toHaveLength(1)
+        expect(root.Values[0].Type.map((entry: any) => entry.Value)).toEqual([0, 1, 2])
+        expect(root.Values[0].Comments.map((c: any) => c.Content)).toEqual(['note', 'second note'])
+
+        expect(m.Properties).toHaveLength(2)
+        expect(m.Properties[0]).toMatchObject({ Name: '0', HasCut: true, Type: ['int'] })
+        expect(m.Properties[0].Comments.map((c: any) => c.Content)).toEqual(['key note'])
+        expect(m.Properties[1]).toMatchObject({ Name: '1', HasCut: true, Type: ['tstr'] })
+        expect(m.Properties[1].Comments.map((c: any) => c.Content)).toEqual(['arrow note', 'cut note'])
+
+        expect(g.Properties).toHaveLength(1)
+        expect(g.Properties[0].map((entry: any) => entry.Type[0].Value)).toEqual([0, 1])
+
+        vi.restoreAllMocks()
+    })
 })

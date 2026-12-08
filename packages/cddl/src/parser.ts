@@ -463,6 +463,12 @@ export default class Parser {
                 if (!this.isOperator()) {
                     this.nextToken()
                 }
+                while ((this.curToken.Type as string) === Tokens.COMMENT) {
+                    const comment = this.parseComment()
+                    if (comment) {
+                        comments.push(comment)
+                    }
+                }
 
                 if (
                     this.curToken.Type === Tokens.COLON ||
@@ -477,6 +483,12 @@ export default class Parser {
                             Type: memberType,
                             Operator: this.parseOperator()
                         } as NativeTypeWithOperator
+                        while ((this.curToken.Type as string) === Tokens.COMMENT) {
+                            const comment = this.parseComment()
+                            if (comment) {
+                                comments.push(comment)
+                            }
+                        }
                     }
                     memberTypes.push(memberType)
 
@@ -497,6 +509,12 @@ export default class Parser {
                                 this.nextToken()
                             }
                             memberTypes.push(alt)
+                        }
+                        while ((this.curToken.Type as string) === Tokens.COMMENT) {
+                            const comment = this.parseComment()
+                            if (comment) {
+                                comments.push(comment)
+                            }
                         }
                     }
 
@@ -624,6 +642,12 @@ export default class Parser {
 
                 if (this.curToken.Type === Tokens.CARET) {
                     this.nextToken() // eat ^
+                    while ((this.curToken.Type as string) === Tokens.COMMENT) {
+                        const comment = this.parseComment()
+                        if (comment) {
+                            comments.push(comment)
+                        }
+                    }
                 }
             }
 

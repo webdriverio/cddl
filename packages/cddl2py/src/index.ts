@@ -751,6 +751,55 @@ function formatTypeReference (typeName: string, ctx: Context, options: ResolveTy
     return `"${typeName}"`
 }
 
+function decodeByteStringLiteral (literal: string): Buffer | null {
+    const lower = literal.toLowerCase()
+    if (lower.startsWith("h'") && literal.endsWith("'")) {
+        const hex = literal.slice(2, -1).replace(/\s+/g, '')
+        if (hex.length % 2 !== 0 || /[^0-9a-fA-F]/.test(hex)) {
+            return null
+        }
+        return Buffer.from(hex, 'hex')
+    }
+    if (lower.startsWith("b64'") && literal.endsWith("'")) {
+        const raw = literal.slice(4, -1).replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/')
+        if (
+            raw.length % 4 === 1 ||
+            !/^[A-Za-z0-9+/]*={0,2}$/.test(raw) ||
+            (raw.includes('=') && raw.length % 4 !== 0)
+        ) {
+            return null
+        }
+        const padLength = (4 - (raw.length % 4)) % 4
+        return Buffer.from(raw + '='.repeat(padLength), 'base64')
+    }
+    if (literal.startsWith("'") && literal.endsWith("'")) {
+        return Buffer.from(literal.slice(1, -1), 'utf8')
+    }
+    return null
+}
+
+function formatPythonBytesLiteral (bytes: Buffer): string {
+    let body = ''
+    for (const byte of bytes) {
+        if (byte === 0x5c) {
+            body += '\\\\'
+        } else if (byte === 0x22) {
+            body += '\\"'
+        } else if (byte === 0x09) {
+            body += '\\t'
+        } else if (byte === 0x0a) {
+            body += '\\n'
+        } else if (byte === 0x0d) {
+            body += '\\r'
+        } else if (byte >= 0x20 && byte <= 0x7e) {
+            body += String.fromCharCode(byte)
+        } else {
+            body += `\\x${byte.toString(16).padStart(2, '0')}`
+        }
+    }
+    return `b"${body}"`
+}
+
 function formatDefaultValue (operator: Operator): string {
     if (operator.Type !== 'default') {
         return ''
@@ -763,6 +812,10 @@ function formatDefaultValue (operator: Operator): string {
 
     const ref = val as PropertyReference
     if (ref.Type === 'literal') {
+        if (ref.IsBytes && typeof ref.Value === 'string') {
+            const bytes = decodeByteStringLiteral(ref.Value)
+            return bytes ? formatPythonBytesLiteral(bytes) : ''
+        }
         if (typeof ref.Value === 'string') {
             return `"${ref.Value}"`
         }
