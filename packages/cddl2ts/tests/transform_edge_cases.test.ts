@@ -391,4 +391,84 @@ describe('transform edge cases', () => {
             { Type: 'mystery' } as any
         ])).toThrow('Unknown assignment type')
     })
+
+    it('should emit generic declarations and references for generic rules', () => {
+        const output = transform([
+            {
+                ...array('pair', [
+                    unnamedProperty(groupRef('t')),
+                    unnamedProperty(groupRef('t'))
+                ]),
+                GenericParameters: ['t']
+            },
+            variable('n', {
+                Type: 'group',
+                Value: 'pair',
+                Unwrapped: false,
+                GenericArguments: ['int']
+            }),
+            {
+                ...group('entry', [
+                    property('key', groupRef('k')),
+                    property('value', groupRef('v'))
+                ]),
+                GenericParameters: ['k', 'v']
+            },
+            variable('str-int-entry', {
+                Type: 'group',
+                Value: 'entry',
+                Unwrapped: false,
+                GenericArguments: ['tstr', 'int']
+            }),
+            {
+                ...variable('maybe', [groupRef('t'), 'nil']),
+                GenericParameters: ['t']
+            },
+            variable('maybe-num', {
+                Type: 'group',
+                Value: 'maybe',
+                Unwrapped: false,
+                GenericArguments: [['int', 'tstr']]
+            })
+        ])
+
+        expect(output).toContain('export type Pair<T> = [T, T];')
+        expect(output).toContain('export type N = Pair<number>;')
+        expect(output).toContain('export interface Entry<K, V> {')
+        expect(output).toContain('export type StrIntEntry = Entry<string, number>;')
+        expect(output).toContain('export type Maybe<T> = T | null;')
+        expect(output).toContain('export type MaybeNum = Maybe<number | string>;')
+    })
+
+    it('should emit numeric Record and index signatures for range keys instead of named fields', () => {
+        const rangeKey = {
+            Type: 'range',
+            Value: {
+                Min: { Type: 'literal', Value: 3, Unwrapped: false },
+                Max: { Type: 'literal', Value: 255, Unwrapped: false },
+                Inclusive: true
+            },
+            Unwrapped: false
+        }
+        const output = transform([
+            group('ports', [
+                property('3..255', ['int'], {
+                    Occurrence: { n: 0, m: Infinity },
+                    KeyType: rangeKey as any
+                })
+            ]),
+            group('mixed-map', [
+                property('name', 'tstr'),
+                property('3..255', ['int'], {
+                    Occurrence: { n: 0, m: Infinity },
+                    KeyType: rangeKey as any
+                })
+            ])
+        ])
+
+        expect(output).toContain('export type Ports = Record<number, number>;')
+        expect(output).not.toContain('3..255')
+        expect(output).toContain('export interface MixedMap {')
+        expect(output).toContain('[key: number]: number | undefined;')
+    })
 })

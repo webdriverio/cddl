@@ -81,6 +81,7 @@ export type Property = {
     HasCut: boolean
     Occurrence: Occurrence
     Name: PropertyName
+    KeyType?: PropertyType
     Type: PropertyType | PropertyType[]
     Comments: Comment[]
     Operator?: Operator

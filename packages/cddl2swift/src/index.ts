@@ -1,7 +1,9 @@
 import {
+    assertNoGenerics,
+    getRangeKeyRange,
     isCDDLArray, isGroup, isNamedGroupReference, isLiteralWithValue,
     isNativeTypeWithOperator, isUnNamedProperty, isPropertyReference,
-    isRange, isFloatRange, isVariable, pascalCase,
+    isRange, isRangeKeyProperty, isFloatRange, isVariable, pascalCase,
     type Assignment, type PropertyType, type PropertyReference,
     type Property, type Array as CDDLArray, type Group,
     type Variable, type Comment, type Tag, type NativeTypeWithOperator
@@ -21,6 +23,7 @@ const RECORD_KEY_TYPES = new Set([
 ])
 
 export function transform (assignments: Assignment[]): string {
+    assertNoGenerics(assignments, 'cddl2swift')
     const ctx: Context = {
         assignmentsByName: new Map(assignments.map((assignment) => [pascalCase(assignment.Name), assignment] as const)),
     }
@@ -98,10 +101,12 @@ function generateGroup (group: Group, ctx: Context): string {
     /**
      * groups that only describe a record, e.g. `Extensible = (*text => any)`
      */
-    if (props.length === 1 && RECORD_KEY_TYPES.has(props[0].Name)) {
+    if (props.length === 1 && (RECORD_KEY_TYPES.has(props[0].Name) || isRangeKeyProperty(props[0]))) {
         const propType = Array.isArray(props[0].Type) ? props[0].Type[0] : props[0].Type
         const valueType = resolveType(propType, ctx)
-        return `${comments}public typealias ${name} = [String: ${optionalize(valueType)}]`
+        const rangeKey = getRangeKeyRange(props[0])
+        const keyType = rangeKey !== undefined ? (isFloatRange(rangeKey) ? 'Double' : 'Int') : 'String'
+        return `${comments}public typealias ${name} = [${keyType}: ${optionalize(valueType)}]`
     }
 
     const ownProps = props.filter((p) => !isUnNamedProperty(p) && !isExtensibleRecordProperty(p))
@@ -342,8 +347,13 @@ function dedupeProperties (props: Property[]): Property[] {
 }
 
 function isExtensibleRecordProperty (prop: Property): boolean {
-    return !isUnNamedProperty(prop) &&
-        prop.Occurrence.m === Infinity &&
+    if (isUnNamedProperty(prop)) {
+        return false
+    }
+    if (isRangeKeyProperty(prop)) {
+        return true
+    }
+    return prop.Occurrence.m === Infinity &&
         !prop.HasCut &&
         STRING_RECORD_KEY_TYPES.has(prop.Name)
 }
@@ -401,9 +411,12 @@ function resolveType (t: PropertyType, ctx: Context): string {
                 return `(${items.join(', ')})`
             }
 
-            if (props.length === 1 && RECORD_KEY_TYPES.has((props[0] as Property).Name)) {
-                const valType = resolveType(((props[0] as Property).Type as PropertyType[])[0], ctx)
-                return `[String: ${optionalize(valType)}]`
+            if (props.length === 1 && (RECORD_KEY_TYPES.has((props[0] as Property).Name) || isRangeKeyProperty(props[0] as Property))) {
+                const recordProp = props[0] as Property
+                const valType = resolveType((recordProp.Type as PropertyType[])[0], ctx)
+                const rangeKey = getRangeKeyRange(recordProp)
+                const keyType = rangeKey !== undefined ? (isFloatRange(rangeKey) ? 'Double' : 'Int') : 'String'
+                return `[${keyType}: ${optionalize(valType)}]`
             }
 
             return `[String: ${ANY_TYPE}]`

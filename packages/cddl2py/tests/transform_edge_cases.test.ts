@@ -722,4 +722,33 @@ describe('transform edge cases', () => {
         expect(output).toContain('invalid_hex: Optional[bytes] = None')
         expect(output).not.toContain('Field(default="h\'')
     })
+
+    it('should emit numeric dict for range keys and clearly reject generic rules', () => {
+        const rangeKey = {
+            Type: 'range',
+            Value: {
+                Min: { Type: 'literal', Value: 3, Unwrapped: false },
+                Max: { Type: 'literal', Value: 255, Unwrapped: false },
+                Inclusive: true
+            },
+            Unwrapped: false
+        }
+        const output = transform([
+            group('ports', [
+                property('3..255', ['int'], {
+                    Occurrence: { n: 0, m: Infinity },
+                    KeyType: rangeKey as any
+                })
+            ])
+        ])
+        expect(output).toContain('Ports = dict[int, int]')
+        expect(output).not.toContain('3..255')
+
+        expect(() => transform([
+            {
+                ...array('pair', [unnamedProperty(groupRef('t'))]),
+                GenericParameters: ['t']
+            }
+        ])).toThrow('Generic CDDL rules and references are not yet supported by cddl2py')
+    })
 })

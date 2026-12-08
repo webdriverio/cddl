@@ -3,7 +3,7 @@ import path from 'node:path'
 import util from 'node:util'
 
 import camelcase from 'camelcase'
-import { Array as CDDLArray, parse as parseCDDL, isFloatRange, type PropertyReference, type Property, type Group, type Variable, type Assignment, type PropertyType } from 'cddl'
+import { Array as CDDLArray, assertNoGenerics, getRangeKeyRange, isRangeKeyProperty, parse as parseCDDL, isFloatRange, type PropertyReference, type Property, type Group, type Variable, type Assignment, type PropertyType } from 'cddl'
 
 import { pascalCase, writeFile } from './utils.js'
 import { CDDL_PARSE_ERROR_MESSAGE } from './constants.js'
@@ -303,6 +303,11 @@ async function createPropertyClasses (assignments: Assignment[]) {
                     }
                 }
 
+                if (isRangeKeyProperty(property)) {
+                    const keyType = isFloatRange(getRangeKeyRange(property)) ? 'Double' : 'Long'
+                    props.set('entries', { type: `Map<${keyType}, ${finalType}>`, isLiteral: false })
+                    continue
+                }
                 props.set(parsePropertyName(property.Name), { type: finalType, isLiteral })
             }
 
@@ -653,6 +658,11 @@ async function createResultClasses (assignments: Assignment[]) {
         if ('Properties' in assignment && assignment.Properties) {
             for (const property of assignment.Properties as Property[]) {
                 const { type, isLiteral } = parseType(property.Type)
+                if (isRangeKeyProperty(property)) {
+                    const keyType = isFloatRange(getRangeKeyRange(property)) ? 'Double' : 'Long'
+                    props.set('entries', { type: `Map<${keyType}, ${type}>`, isLiteral: false })
+                    continue
+                }
                 props.set(parsePropertyName(property.Name), { type, isLiteral })
             }
         }
@@ -735,6 +745,7 @@ async function createHelperClasses( outputDir: string) {
 
 export async function transform (cddlFilePath: string, outputDir: string) {
     const ast = parseCDDLFile(cddlFilePath)
+    assertNoGenerics(ast, 'cddl2java')
     const [moduleCode, propertyCode, resultCode] = await Promise.all([
         createModules(ast),
         createPropertyClasses(ast),

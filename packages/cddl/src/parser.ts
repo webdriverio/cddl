@@ -448,6 +448,7 @@ export default class Parser {
                 continue
             }
 
+            let propertyKeyType: PropertyType | undefined
             const isMemberValueStart =
                 this.curToken.Type === Tokens.NUMBER ||
                 this.curToken.Type === Tokens.FLOAT ||
@@ -476,6 +477,9 @@ export default class Parser {
                     (this.curToken.Type === Tokens.ASSIGN && this.peekToken.Type === Tokens.GT)
                 ) {
                     propertyName = this.formatMemberKey(memberType, rawKeyLiteral)
+                    if (typeof memberType === 'object' && 'Type' in memberType && memberType.Type === 'range') {
+                        propertyKeyType = memberType
+                    }
                 } else {
                     const memberTypes: PropertyType[] = []
                     if (this.isOperator()) {
@@ -745,6 +749,7 @@ export default class Parser {
                 HasCut: hasCut,
                 Occurrence: occurrence,
                 Name: propertyName,
+                ...(propertyKeyType ? { KeyType: propertyKeyType } : {}),
                 Type: propertyType,
                 Comments: comments,
                 ...(operator ? { Operator: operator } : {})

@@ -196,3 +196,56 @@ export function isLiteralWithValue (t: any): t is {
 } {
     return t && t.Type === 'literal' && 'Value' in t
 }
+
+export function getRangeKeyRange (prop: Property): any | undefined {
+    const key = prop.KeyType as any
+    if (!key || typeof key !== 'object' || !('Type' in key)) {
+        return undefined
+    }
+    if (key.Type === 'range') {
+        return key.Value
+    }
+    if (typeof key.Type === 'object' && key.Type?.Type === 'range') {
+        return key.Type.Value
+    }
+    return undefined
+}
+
+export function isRangeKeyProperty (prop: Property): boolean {
+    return getRangeKeyRange(prop) !== undefined
+}
+
+function nodeContainsGenerics (node: unknown, seen = new Set<unknown>()): boolean {
+    if (!node || typeof node !== 'object') {
+        return false
+    }
+    if (seen.has(node)) {
+        return false
+    }
+    seen.add(node)
+
+    if (Array.isArray(node)) {
+        return node.some((item) => nodeContainsGenerics(item, seen))
+    }
+
+    const record = node as Record<string, unknown>
+    if (Array.isArray(record.GenericParameters) && record.GenericParameters.length > 0) {
+        return true
+    }
+    if (Array.isArray(record.GenericArguments) && record.GenericArguments.length > 0) {
+        return true
+    }
+
+    for (const value of Object.values(record)) {
+        if (nodeContainsGenerics(value, seen)) {
+            return true
+        }
+    }
+    return false
+}
+
+export function assertNoGenerics (assignments: Assignment[], generatorName: string): void {
+    if (nodeContainsGenerics(assignments)) {
+        throw new Error(`Generic CDDL rules and references are not yet supported by ${generatorName}`)
+    }
+}

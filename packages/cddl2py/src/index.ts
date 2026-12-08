@@ -1,8 +1,10 @@
 import {
+    assertNoGenerics,
+    getRangeKeyRange,
     getRegexpPattern,
     isCDDLArray, isGroup, isNamedGroupReference, isLiteralWithValue,
     isNativeTypeWithOperator, isUnNamedProperty, isPropertyReference,
-    isRange, isFloatRange, isVariable, pascalCase,
+    isRange, isRangeKeyProperty, isFloatRange, isVariable, pascalCase,
     type Assignment, type NativeTypeWithOperator, type PropertyType, type PropertyReference,
     type Property, type Array as CDDLArray, type Operator, type Group,
     type Variable, type Comment, type Tag
@@ -32,6 +34,7 @@ interface ResolveTypeOptions {
 const STRING_RECORD_KEY_TYPES = new Set(['str', 'text', 'tstr'])
 
 export function transform (assignments: Assignment[], options?: TransformOptions): string {
+    assertNoGenerics(assignments, 'cddl2py')
     const ctx: Context = {
         pydantic: options?.pydantic ?? false,
         typingImports: new Set(),
@@ -144,8 +147,11 @@ function generateGroup (group: Group, ctx: Context): string {
     if (props.length === 1) {
         const prop = props[0]
         const propType = Array.isArray(prop.Type) ? prop.Type : [prop.Type]
-        if (propType.length === 1 && Object.keys(NATIVE_TYPE_MAP).includes(prop.Name)) {
-            const keyType = NATIVE_TYPE_MAP[prop.Name]
+        const rangeKey = getRangeKeyRange(prop)
+        if (propType.length === 1 && (Object.keys(NATIVE_TYPE_MAP).includes(prop.Name) || rangeKey !== undefined)) {
+            const keyType = rangeKey !== undefined
+                ? (isFloatRange(rangeKey) ? 'float' : 'int')
+                : NATIVE_TYPE_MAP[prop.Name]
             if (keyType === 'Any') {
                 ctx.typingImports.add('Any')
             }
@@ -491,8 +497,13 @@ function generateField (prop: Property, ctx: Context): string | null {
 }
 
 function isExtensibleRecordProperty (prop: Property): boolean {
-    return !isUnNamedProperty(prop) &&
-        prop.Occurrence.m === Infinity &&
+    if (isUnNamedProperty(prop)) {
+        return false
+    }
+    if (isRangeKeyProperty(prop)) {
+        return true
+    }
+    return prop.Occurrence.m === Infinity &&
         !prop.HasCut &&
         STRING_RECORD_KEY_TYPES.has(prop.Name)
 }
@@ -631,8 +642,11 @@ function resolveType (t: PropertyType, ctx: Context, options: ResolveTypeOptions
                 return `Tuple[${items.join(', ')}]`
             }
 
-            if (props.length === 1 && Object.keys(NATIVE_TYPE_MAP).includes((props[0] as Property).Name)) {
-                const keyType = NATIVE_TYPE_MAP[(props[0] as Property).Name]
+            const inlineRangeKey = props.length === 1 ? getRangeKeyRange(props[0] as Property) : undefined
+            if (props.length === 1 && (Object.keys(NATIVE_TYPE_MAP).includes((props[0] as Property).Name) || inlineRangeKey !== undefined)) {
+                const keyType = inlineRangeKey !== undefined
+                    ? (isFloatRange(inlineRangeKey) ? 'float' : 'int')
+                    : NATIVE_TYPE_MAP[(props[0] as Property).Name]
                 if (keyType === 'Any') {
                     ctx.typingImports.add('Any')
                 }
@@ -922,7 +936,7 @@ function getHardDependencies (assignment: Assignment, assignmentsByName: Map<str
     if (!hasChoices) {
         const props = properties as Property[]
 
-        if (props.length === 1 && Object.keys(NATIVE_TYPE_MAP).includes(props[0].Name)) {
+        if (props.length === 1 && (Object.keys(NATIVE_TYPE_MAP).includes(props[0].Name) || isRangeKeyProperty(props[0]))) {
             const propType = Array.isArray(props[0].Type) ? props[0].Type : [props[0].Type]
             for (const t of propType) {
                 for (const ref of getTypeReferences(t)) {

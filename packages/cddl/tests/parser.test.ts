@@ -382,9 +382,54 @@ describe('parser', () => {
 
         const [group] = p.parse() as Group[]
         expect(group.Properties).toEqual([
-            { HasCut: false, Occurrence: { n: 0, m: Infinity }, Name: '3..255', Type: ['int'], Comments: [] },
-            { HasCut: true, Occurrence: { n: 1, m: 1 }, Name: '0...10', Type: ['tstr'], Comments: [] },
-            { HasCut: false, Occurrence: { n: 1, m: 1 }, Name: 'min..max', Type: ['any'], Comments: [] }
+            {
+                HasCut: false,
+                Occurrence: { n: 0, m: Infinity },
+                Name: '3..255',
+                KeyType: {
+                    Type: 'range',
+                    Value: {
+                        Min: { Type: 'literal', Value: 3, Unwrapped: false },
+                        Max: { Type: 'literal', Value: 255, Unwrapped: false },
+                        Inclusive: true
+                    },
+                    Unwrapped: false
+                },
+                Type: ['int'],
+                Comments: []
+            },
+            {
+                HasCut: true,
+                Occurrence: { n: 1, m: 1 },
+                Name: '0...10',
+                KeyType: {
+                    Type: 'range',
+                    Value: {
+                        Min: { Type: 'literal', Value: 0, Unwrapped: false },
+                        Max: { Type: 'literal', Value: 10, Unwrapped: false },
+                        Inclusive: false
+                    },
+                    Unwrapped: false
+                },
+                Type: ['tstr'],
+                Comments: []
+            },
+            {
+                HasCut: false,
+                Occurrence: { n: 1, m: 1 },
+                Name: 'min..max',
+                KeyType: {
+                    Type: 'range',
+                    Value: {
+                        Min: 'min',
+                        Max: { Type: 'group', Value: 'max', Unwrapped: false },
+                        Inclusive: true
+                    },
+                    Unwrapped: false
+                },
+                Type: ['any'],
+                Comments: []
+            }
         ])
 
         vi.restoreAllMocks()

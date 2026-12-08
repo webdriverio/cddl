@@ -326,6 +326,44 @@ describe('transform', () => {
             expect(output).toContain('public typealias NestedOp = Double')
             expect(output).toContain('public typealias ByteLit = [UInt8]')
         })
+
+        it('should emit numeric Dictionary for range keys and reject generics clearly', () => {
+            const output = transform([
+                {
+                    Type: 'group',
+                    Name: 'ports',
+                    IsChoiceAddition: false,
+                    Properties: [{
+                        HasCut: false,
+                        Occurrence: { n: 0, m: Infinity },
+                        Name: '3..255',
+                        KeyType: {
+                            Type: 'range',
+                            Value: {
+                                Min: { Type: 'literal', Value: 3, Unwrapped: false },
+                                Max: { Type: 'literal', Value: 255, Unwrapped: false },
+                                Inclusive: true
+                            },
+                            Unwrapped: false
+                        },
+                        Type: ['int'],
+                        Comments: []
+                    }],
+                    Comments: []
+                } as any
+            ])
+            expect(output).toContain('public typealias Ports = [Int: Int?]')
+            expect(() => transform([
+                {
+                    Type: 'variable',
+                    Name: 'box',
+                    IsChoiceAddition: false,
+                    PropertyType: 'int',
+                    Comments: [],
+                    GenericParameters: ['t']
+                }
+            ])).toThrow('Generic CDDL rules and references are not yet supported by cddl2swift')
+        })
     })
 
     describe('snapshot tests with parsed CDDL', () => {
