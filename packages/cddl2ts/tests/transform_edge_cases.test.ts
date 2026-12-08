@@ -470,6 +470,17 @@ describe('transform edge cases', () => {
         expect(output).not.toContain('3..255')
         expect(output).toContain('export interface MixedMap {')
         expect(output).toContain('[key: number]: number | undefined;')
+
+        const cutArrowOutput = transform([
+            group('cut-arrow-map', [
+                property('tstr', ['int', 'tstr'], { HasCut: true, KeyType: 'tstr' as any })
+            ]),
+            group('colon-field', [
+                property('text', ['int', 'tstr'], { HasCut: true })
+            ])
+        ])
+        expect(cutArrowOutput).toContain('export type CutArrowMap = Record<string, number | string>;')
+        expect(cutArrowOutput).toContain('export interface ColonField {')
     })
 
     it('should preserve Occurrence counts in generic arrays and reject unsupported tuple layouts', () => {

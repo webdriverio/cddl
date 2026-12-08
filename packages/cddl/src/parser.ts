@@ -449,6 +449,7 @@ export default class Parser {
             }
 
             let propertyKeyType: PropertyType | undefined
+            let keyWasQuoted = false
             const isMemberValueStart =
                 this.curToken.Type === Tokens.NUMBER ||
                 this.curToken.Type === Tokens.FLOAT ||
@@ -551,6 +552,7 @@ export default class Parser {
                     continue
                 }
             } else {
+                keyWasQuoted = this.curToken.Type === Tokens.STRING
                 propertyName = this.parsePropertyName()
             }
 
@@ -696,7 +698,17 @@ export default class Parser {
                 throw this.parserError('Expected ":" or "=>"')
             }
 
-            this.nextToken() // eat :
+            if (
+                hasCut &&
+                this.curToken.Type === Tokens.GT &&
+                !propertyKeyType &&
+                !keyWasQuoted &&
+                PREDEFINED_IDENTIFIER.includes(propertyName)
+            ) {
+                propertyKeyType = propertyName as Type
+            }
+
+            this.nextToken() // eat : or >
 
             /**
              * parse property value

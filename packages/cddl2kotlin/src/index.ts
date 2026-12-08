@@ -371,7 +371,7 @@ function isExtensibleRecordProperty (prop: Property): boolean {
         return false
     }
     return prop.Occurrence.m === Infinity &&
-        !prop.HasCut &&
+        (!prop.HasCut || typeof prop.KeyType === 'string') &&
         STRING_RECORD_KEY_TYPES.has(prop.Name)
 }
 

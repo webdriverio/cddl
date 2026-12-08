@@ -506,6 +506,9 @@ function isSinglePropertyMapKey (prop: Property, valueCount: number): boolean {
     if (isRangeKeyProperty(prop)) {
         return true
     }
+    if (typeof prop.KeyType === 'string' && Object.keys(NATIVE_TYPE_MAP).includes(prop.KeyType)) {
+        return true
+    }
     if (!Object.keys(NATIVE_TYPE_MAP).includes(prop.Name)) {
         return false
     }
@@ -520,7 +523,7 @@ function isExtensibleRecordProperty (prop: Property): boolean {
         return true
     }
     return prop.Occurrence.m === Infinity &&
-        !prop.HasCut &&
+        (!prop.HasCut || typeof prop.KeyType === 'string') &&
         STRING_RECORD_KEY_TYPES.has(prop.Name)
 }
 

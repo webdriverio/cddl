@@ -798,11 +798,15 @@ describe('transform edge cases', () => {
             ]),
             group('cut-arrow-map', [
                 property('text', ['int', 'tstr'], { HasCut: true, Occurrence: { n: 0, m: Infinity } })
+            ]),
+            group('bounded-cut-arrow-map', [
+                property('tstr', ['int', 'tstr'], { HasCut: true, KeyType: 'tstr' as any, Occurrence: { n: 1, m: 1 } })
             ])
         ])
         expect(arrowMapOut).toContain('StrMap = dict[str, Union[int, str]]')
         expect(arrowMapOut).toContain('SingleArrowMap = dict[str, Union[int, str]]')
         expect(arrowMapOut).toContain('CutArrowMap = dict[str, Union[int, str]]')
+        expect(arrowMapOut).toContain('BoundedCutArrowMap = dict[str, Union[int, str]]')
 
         expect(() => transform([
             {

@@ -660,4 +660,26 @@ describe('parser', () => {
 
         vi.restoreAllMocks()
     })
+
+    it('marks KeyType on predefined type keys with explicit cut arrows (^ =>) without affecting colon fields or quoted keys', () => {
+        const src = [
+            'm = {',
+            '  tstr ^ => int / tstr,',
+            '  text: int / tstr,',
+            '  "tstr" ^ => int / tstr',
+            '}',
+        ].join('\n') + '\n'
+        vi.spyOn(fs, 'readFileSync').mockReturnValue(src)
+        const p = new Parser('cut-arrow-keys.cddl')
+        const [m] = p.parse() as any[]
+
+        expect(m.Properties).toHaveLength(3)
+        expect(m.Properties[0]).toMatchObject({ Name: 'tstr', HasCut: true, KeyType: 'tstr' })
+        expect(m.Properties[1]).toMatchObject({ Name: 'text', HasCut: true })
+        expect(m.Properties[1].KeyType).toBeUndefined()
+        expect(m.Properties[2]).toMatchObject({ Name: 'tstr', HasCut: true })
+        expect(m.Properties[2].KeyType).toBeUndefined()
+
+        vi.restoreAllMocks()
+    })
 })

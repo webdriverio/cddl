@@ -133,7 +133,7 @@ function isExtensibleRecordProperty (prop: Property) {
         return true
     }
     return prop.Occurrence.m === Infinity &&
-        !prop.HasCut &&
+        (!prop.HasCut || typeof prop.KeyType === 'string') &&
         RECORD_KEY_TYPES.has(prop.Name)
 }
 
@@ -379,7 +379,10 @@ function parseAssignment (assignment: Assignment, options: TransformSettings) {
         if (props.length === 1) {
             const prop = props[0]
             const propType = Array.isArray(prop.Type) ? prop.Type : [prop.Type]
-            if (propType.length === 1 && isRecordKeyProperty(prop)) {
+            const isExplicitTypedMapKey =
+                isRangeKeyProperty(prop) ||
+                (typeof prop.KeyType === 'string' && RECORD_KEY_TYPES.has(prop.KeyType))
+            if (isExplicitTypedMapKey || (propType.length === 1 && isRecordKeyProperty(prop))) {
                 const value = parseUnionType(assignment, options)
                 const expr = b.tsTypeAliasDeclaration(id, value)
                 expr.typeParameters = createTypeParameterDeclaration(assignment.GenericParameters)
