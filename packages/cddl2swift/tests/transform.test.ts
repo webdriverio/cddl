@@ -353,6 +353,105 @@ describe('transform', () => {
                 } as any
             ])
             expect(output).toContain('public typealias Ports = [Int: Int?]')
+            const unionMap = transform([
+                {
+                    Type: 'group',
+                    Name: 'poly-map',
+                    IsChoiceAddition: false,
+                    Properties: [{
+                        HasCut: false,
+                        Occurrence: { n: 0, m: Infinity },
+                        Name: '3..255',
+                        KeyType: {
+                            Type: 'range',
+                            Value: {
+                                Min: { Type: 'literal', Value: 3, Unwrapped: false },
+                                Max: { Type: 'literal', Value: 255, Unwrapped: false },
+                                Inclusive: true
+                            },
+                            Unwrapped: false
+                        },
+                        Type: ['int', 'tstr'],
+                        Comments: []
+                    }],
+                    Comments: []
+                } as any
+            ])
+            expect(unionMap).toContain('public typealias PolyMap = [Int: Any?]')
+            expect(() => transform([
+                {
+                    Type: 'group',
+                    Name: 'mixed',
+                    IsChoiceAddition: false,
+                    Properties: [
+                        {
+                            HasCut: false,
+                            Occurrence: { n: 1, m: 1 },
+                            Name: 'name',
+                            Type: ['tstr'],
+                            Comments: []
+                        },
+                        {
+                            HasCut: false,
+                            Occurrence: { n: 0, m: Infinity },
+                            Name: '3..255',
+                            KeyType: {
+                                Type: 'range',
+                                Value: {
+                                    Min: { Type: 'literal', Value: 3, Unwrapped: false },
+                                    Max: { Type: 'literal', Value: 255, Unwrapped: false },
+                                    Inclusive: true
+                                },
+                                Unwrapped: false
+                            },
+                            Type: ['int'],
+                            Comments: []
+                        }
+                    ],
+                    Comments: []
+                } as any
+            ])).toThrow('Swift structs cannot combine named properties with numeric range-keyed map entries')
+            expect(() => transform([
+                {
+                    Type: 'group',
+                    Name: 'range-map',
+                    IsChoiceAddition: false,
+                    Properties: [{
+                        HasCut: false,
+                        Occurrence: { n: 0, m: Infinity },
+                        Name: '3..255',
+                        KeyType: {
+                            Type: 'range',
+                            Value: {
+                                Min: { Type: 'literal', Value: 3, Unwrapped: false },
+                                Max: { Type: 'literal', Value: 255, Unwrapped: false },
+                                Inclusive: true
+                            },
+                            Unwrapped: false
+                        },
+                        Type: ['int'],
+                        Comments: []
+                    }],
+                    Comments: []
+                } as any,
+                {
+                    Type: 'variable',
+                    Name: 'range-alias',
+                    IsChoiceAddition: false,
+                    PropertyType: { Type: 'group', Value: 'range-map', Unwrapped: false },
+                    Comments: []
+                } as any,
+                {
+                    Type: 'group',
+                    Name: 'aliased-mixed',
+                    IsChoiceAddition: false,
+                    Properties: [
+                        { HasCut: false, Occurrence: { n: 1, m: 1 }, Name: 'name', Type: ['tstr'], Comments: [] },
+                        { HasCut: false, Occurrence: { n: 1, m: 1 }, Name: '', Type: [{ Type: 'group', Value: 'range-alias', Unwrapped: false }], Comments: [] }
+                    ],
+                    Comments: []
+                } as any
+            ])).toThrow('Swift structs cannot mix numeric range-keyed map entries into named properties')
             expect(() => transform([
                 {
                     Type: 'variable',

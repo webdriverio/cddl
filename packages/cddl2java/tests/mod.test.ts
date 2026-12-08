@@ -1,10 +1,12 @@
 import fs from 'node:fs/promises'
+import os from 'node:os'
 import url from 'node:url'
 import path from 'node:path'
 import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest'
 import { rimraf } from 'rimraf'
 
 import cli from '../src/cli.js'
+import { transform } from '../src/index.js'
 
 const __dirname = url.fileURLToPath(new URL('.', import.meta.url))
 const fixturesDir = path.join(__dirname, '__fixtures__')
@@ -35,6 +37,44 @@ describe('validate java transformation', () => {
             expect(actual).toBe(expected)
         })
     }
+
+    it('merges range-keyed map entries at the top level of asMap() without an entries wrapper key', async () => {
+        const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cddl2java-range-'))
+        try {
+            const cddlPath = path.join(tmpDir, 'range.cddl')
+            const outDir = path.join(tmpDir, 'out')
+            await fs.writeFile(
+                cddlPath,
+                [
+                    'example.RangeOnly = {',
+                    '  * 3..255 => bool',
+                    '}',
+                    '',
+                    'example.MixedParams = {',
+                    '  name: text,',
+                    '  * 3..255 => bool',
+                    '}',
+                    ''
+                ].join('\n'),
+                'utf-8'
+            )
+
+            await transform(cddlPath, outDir)
+
+            const rangeOnly = await fs.readFile(path.join(outDir, 'Example', 'RangeOnly.java'), 'utf-8')
+            expect(rangeOnly).toContain('public Map<Object, Object> asMap()')
+            expect(rangeOnly).toContain('toReturn.putAll(this.entries);')
+            expect(rangeOnly).not.toContain('toReturn.put("entries"')
+
+            const mixedParams = await fs.readFile(path.join(outDir, 'Example', 'MixedParams.java'), 'utf-8')
+            expect(mixedParams).toContain('public Map<Object, Object> asMap()')
+            expect(mixedParams).toContain('toReturn.put("name", this.name);')
+            expect(mixedParams).toContain('toReturn.putAll(this.entries);')
+            expect(mixedParams).not.toContain('toReturn.put("entries"')
+        } finally {
+            await fs.rm(tmpDir, { recursive: true, force: true })
+        }
+    })
 })
 
 /**

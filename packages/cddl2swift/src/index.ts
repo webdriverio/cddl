@@ -93,6 +93,11 @@ function generateGroup (group: Group, ctx: Context): string {
     const comments = formatLeadingComments(group.Comments)
 
     if (hasChoices) {
+        if (containsRangeKeyInProperties(properties, ctx)) {
+            throw new Error(
+                `Unsupported mixed group "${group.Name}": Swift cannot combine choice groups with numeric range-keyed map entries`
+            )
+        }
         return comments + generateGroupChoiceUnion(name, properties, ctx)
     }
 
@@ -102,11 +107,16 @@ function generateGroup (group: Group, ctx: Context): string {
      * groups that only describe a record, e.g. `Extensible = (*text => any)`
      */
     if (props.length === 1 && (RECORD_KEY_TYPES.has(props[0].Name) || isRangeKeyProperty(props[0]))) {
-        const propType = Array.isArray(props[0].Type) ? props[0].Type[0] : props[0].Type
-        const valueType = resolveType(propType, ctx)
+        const valueType = resolveRecordValueType(props[0], ctx)
         const rangeKey = getRangeKeyRange(props[0])
         const keyType = rangeKey !== undefined ? (isFloatRange(rangeKey) ? 'Double' : 'Int') : 'String'
         return `${comments}public typealias ${name} = [${keyType}: ${optionalize(valueType)}]`
+    }
+
+    if (props.some(isRangeKeyProperty)) {
+        throw new Error(
+            `Unsupported mixed group "${group.Name}": Swift structs cannot combine named properties with numeric range-keyed map entries`
+        )
     }
 
     const ownProps = props.filter((p) => !isUnNamedProperty(p) && !isExtensibleRecordProperty(p))
@@ -312,6 +322,11 @@ function collectMixinProperties (props: Property[], ctx: Context, seen = new Set
             }
             seen.add(referenced)
             const assignment = ctx.assignmentsByName.get(referenced)
+            if (assignment && assignmentContainsRangeKey(assignment, ctx)) {
+                throw new Error(
+                    `Unsupported mixin group "${assignment.Name}": Swift structs cannot mix numeric range-keyed map entries into named properties`
+                )
+            }
             if (assignment && isGroup(assignment) && !assignment.Properties.some((p) => Array.isArray(p))) {
                 const groupProps = assignment.Properties as Property[]
                 collected.push(...collectMixinProperties(groupProps, ctx, seen))
@@ -350,12 +365,72 @@ function isExtensibleRecordProperty (prop: Property): boolean {
     if (isUnNamedProperty(prop)) {
         return false
     }
-    if (isRangeKeyProperty(prop)) {
-        return true
-    }
     return prop.Occurrence.m === Infinity &&
         !prop.HasCut &&
         STRING_RECORD_KEY_TYPES.has(prop.Name)
+}
+
+function resolveRecordValueType (prop: Property, ctx: Context): string {
+    const types = Array.isArray(prop.Type) ? prop.Type : [prop.Type]
+    return combineTypes(types.map((t) => resolveType(t, ctx)))
+}
+
+function containsRangeKeyInProperties (
+    properties: (Property | Property[])[],
+    ctx: Context,
+    seen = new Set<string>()
+): boolean {
+    for (const item of properties) {
+        const list = Array.isArray(item) ? item : [item]
+        for (const prop of list) {
+            if (isRangeKeyProperty(prop)) {
+                return true
+            }
+            if (isUnNamedProperty(prop)) {
+                const types = Array.isArray(prop.Type) ? prop.Type : [prop.Type]
+                for (const type of types) {
+                    const refName = referencedGroupName(type)
+                    if (refName && !seen.has(refName)) {
+                        seen.add(refName)
+                        const target = ctx.assignmentsByName.get(refName)
+                        if (target && assignmentContainsRangeKey(target, ctx, seen)) {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return false
+}
+
+function assignmentContainsRangeKey (
+    assignment: Assignment,
+    ctx: Context,
+    seen = new Set<string>()
+): boolean {
+    if (isGroup(assignment)) {
+        return containsRangeKeyInProperties(assignment.Properties, ctx, seen)
+    }
+    if (isVariable(assignment)) {
+        const types = Array.isArray(assignment.PropertyType) ? assignment.PropertyType : [assignment.PropertyType]
+        for (const t of types) {
+            const refName = referencedGroupName(t)
+            if (refName && !seen.has(refName)) {
+                seen.add(refName)
+                const target = ctx.assignmentsByName.get(refName)
+                if (target && assignmentContainsRangeKey(target, ctx, seen)) {
+                    return true
+                }
+            }
+            if (isGroup(t) && !isNamedGroupReference(t) && (t as unknown as Group).Properties) {
+                if (containsRangeKeyInProperties((t as unknown as Group).Properties, ctx, seen)) {
+                    return true
+                }
+            }
+        }
+    }
+    return false
 }
 
 // ---------------------------------------------------------------------------
@@ -397,6 +472,11 @@ function resolveType (t: PropertyType, ctx: Context): string {
             const props = group.Properties
 
             if (props.some((p) => Array.isArray(p))) {
+                if (containsRangeKeyInProperties(props, ctx)) {
+                    throw new Error(
+                        'Unsupported inline mixed map: Swift cannot combine choice groups with numeric range-keyed map entries'
+                    )
+                }
                 return ANY_TYPE
             }
 
@@ -413,10 +493,16 @@ function resolveType (t: PropertyType, ctx: Context): string {
 
             if (props.length === 1 && (RECORD_KEY_TYPES.has((props[0] as Property).Name) || isRangeKeyProperty(props[0] as Property))) {
                 const recordProp = props[0] as Property
-                const valType = resolveType((recordProp.Type as PropertyType[])[0], ctx)
+                const valType = resolveRecordValueType(recordProp, ctx)
                 const rangeKey = getRangeKeyRange(recordProp)
                 const keyType = rangeKey !== undefined ? (isFloatRange(rangeKey) ? 'Double' : 'Int') : 'String'
                 return `[${keyType}: ${optionalize(valType)}]`
+            }
+
+            if ((props as Property[]).some(isRangeKeyProperty)) {
+                throw new Error(
+                    'Unsupported inline mixed map: Swift cannot combine named properties with numeric range-keyed map entries'
+                )
             }
 
             return `[String: ${ANY_TYPE}]`

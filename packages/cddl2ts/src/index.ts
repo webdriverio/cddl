@@ -137,7 +137,10 @@ function isExtensibleRecordProperty (prop: Property) {
         RECORD_KEY_TYPES.has(prop.Name)
 }
 
-function extractRefTarget (node: unknown): { name: string, genericArgs?: (PropertyType | PropertyType[])[] } | undefined {
+function extractRefTarget (
+    node: unknown,
+    allowNestedFallback = false
+): { name: string, genericArgs?: (PropertyType | PropertyType[])[] } | undefined {
     if (typeof node === 'string') {
         return { name: node }
     }
@@ -145,7 +148,13 @@ function extractRefTarget (node: unknown): { name: string, genericArgs?: (Proper
         return undefined
     }
     if (Array.isArray(node)) {
-        return node.length > 0 ? extractRefTarget(node[0]) : undefined
+        if (node.length === 0 || typeof node[0] === 'string') {
+            return undefined
+        }
+        return extractRefTarget(node[0], true)
+    }
+    if (isGroup(node) && Array.isArray(node.Properties)) {
+        return undefined
     }
     if (isNamedGroupReference(node)) {
         const ref = node as PropertyReference
@@ -153,19 +162,39 @@ function extractRefTarget (node: unknown): { name: string, genericArgs?: (Proper
     }
     if (isUnNamedProperty(node as Property)) {
         const prop = node as Property
+        if (isNamedGroupReference(prop.Type)) {
+            const ref = prop.Type as PropertyReference
+            return { name: String(ref.Value || ref.Type), genericArgs: ref.GenericArguments }
+        }
         if (isGroup(prop.Type) && prop.Type.Properties && prop.Type.Properties.length === 1) {
             const subProp = prop.Type.Properties[0] as Property
-            const sub = extractRefTarget(subProp.Type)
-            if (sub) {
-                return sub
+            if (isNamedGroupReference(subProp.Type)) {
+                const ref = subProp.Type as PropertyReference
+                return { name: String(ref.Value || ref.Type), genericArgs: ref.GenericArguments }
+            }
+            if (Array.isArray(subProp.Type) && subProp.Type.length === 1 && isNamedGroupReference(subProp.Type[0])) {
+                const ref = subProp.Type[0] as PropertyReference
+                return { name: String(ref.Value || ref.Type), genericArgs: ref.GenericArguments }
             }
         }
-        return extractRefTarget(prop.Type)
+        if (allowNestedFallback && prop.Type && typeof prop.Type === 'object' && !Array.isArray(prop.Type)) {
+            const inner = prop.Type as Record<string, unknown>
+            const innerFallback = inner.Value || inner.Type
+            if (typeof innerFallback === 'string') {
+                return {
+                    name: innerFallback,
+                    genericArgs: inner.GenericArguments as (PropertyType | PropertyType[])[] | undefined
+                }
+            }
+        }
+        return undefined
     }
-    const obj = node as Record<string, unknown>
-    const fallback = obj.Value || obj.Type
-    if (typeof fallback === 'string') {
-        return { name: fallback, genericArgs: obj.GenericArguments as (PropertyType | PropertyType[])[] | undefined }
+    if (allowNestedFallback) {
+        const obj = node as Record<string, unknown>
+        const fallback = obj.Value || obj.Type
+        if (typeof fallback === 'string') {
+            return { name: fallback, genericArgs: obj.GenericArguments as (PropertyType | PropertyType[])[] | undefined }
+        }
     }
     return undefined
 }
@@ -444,7 +473,7 @@ function parseAssignment (assignment: Assignment, options: TransformSettings) {
                                   }
                                 }
 
-                                refTarget = extractRefTarget(type[0])
+                                refTarget = extractRefTarget(type)
                             } else if (type && typeof type === 'object') {
                                 if (isGroup(type) && Array.isArray(type.Properties)) {
                                     choices.push(b.tsTypeLiteral(parseObjectType(type.Properties as Property[], options)))
@@ -540,15 +569,22 @@ function parseAssignment (assignment: Assignment, options: TransformSettings) {
         if (
             assignment.GenericParameters &&
             assignment.GenericParameters.length > 0 &&
-            assignment.Values.length > 1 &&
             assignment.Values.every((v) => !Array.isArray(v))
         ) {
-            const tupleItems = (assignment.Values as Property[]).map((val) => {
-                const rawTypes = Array.isArray(val.Type) ? val.Type : [val.Type]
-                const members = flattenUnionMembers(rawTypes.map((type) => parseUnionType(type, options)))
-                return members.length === 1 ? members[0] : b.tsUnionType(members)
-            })
-            const expr = b.tsTypeAliasDeclaration(id, b.tsTupleType(tupleItems))
+            const values = assignment.Values as Property[]
+            const isSingleUnbounded =
+                values.length === 1 &&
+                (values[0].Occurrence?.n ?? 1) === 0 &&
+                (values[0].Occurrence?.m ?? 1) === Infinity
+
+            const value = isSingleUnbounded
+                ? (() => {
+                    const elemType = buildPropertyUnionTSType(values[0], options)
+                    return b.tsArrayType(wrapArrayElementType(elemType))
+                })()
+                : buildGenericArrayTSType(values, assignment.Name, options)
+
+            const expr = b.tsTypeAliasDeclaration(id, value)
             expr.typeParameters = createTypeParameterDeclaration(assignment.GenericParameters)
             expr.comments = getAssignmentComments(assignment)
             return exportWithComments(expr)
@@ -576,6 +612,91 @@ function parseAssignment (assignment: Assignment, options: TransformSettings) {
     }
 
     throw new Error(`Unknown assignment type "${(assignment as any).Type}"`)
+}
+
+function buildPropertyUnionTSType (val: Property, options: TransformSettings): any {
+    const rawTypes = Array.isArray(val.Type) ? val.Type : [val.Type]
+    const members = flattenUnionMembers(rawTypes.map((type) => parseUnionType(type, options)))
+    return members.length === 1 ? members[0] : b.tsUnionType(members)
+}
+
+function wrapArrayElementType (elemType: any): any {
+    return elemType && elemType.type === 'TSUnionType'
+        ? b.tsParenthesizedType(elemType)
+        : elemType
+}
+
+const MAX_TUPLE_OCCURRENCE = 32
+
+function buildGenericArrayTSType (
+    values: Property[],
+    assignmentName: string,
+    options: TransformSettings
+): any {
+    const tupleItems: any[] = []
+    let hasRest = false
+    let hasOptional = false
+
+    for (const val of values) {
+        const elemType = buildPropertyUnionTSType(val, options)
+        const n = val.Occurrence?.n ?? 1
+        const m = val.Occurrence?.m ?? 1
+
+        if (n < 0 || m < n) {
+            throw new Error(
+                `Unsupported occurrence range ${n}..${m} in generic array "${assignmentName}"`
+            )
+        }
+
+        if (m === Infinity) {
+            if (hasRest || hasOptional) {
+                throw new Error(
+                    `Unsupported generic array "${assignmentName}": TypeScript tuples cannot express multiple unbounded repetitions or an unbounded repetition after an optional element`
+                )
+            }
+            if (n > MAX_TUPLE_OCCURRENCE) {
+                throw new Error(
+                    `Unsupported occurrence count ${n} in generic array "${assignmentName}"`
+                )
+            }
+            for (let i = 0; i < n; i++) {
+                tupleItems.push(elemType)
+            }
+            tupleItems.push(b.tsRestType(b.tsArrayType(wrapArrayElementType(elemType))))
+            hasRest = true
+            continue
+        }
+
+        if (!Number.isFinite(m) || m > MAX_TUPLE_OCCURRENCE) {
+            throw new Error(
+                `Unsupported occurrence upper bound ${m} in generic array "${assignmentName}"`
+            )
+        }
+
+        if (n > 0 && hasOptional) {
+            throw new Error(
+                `Unsupported generic array "${assignmentName}": TypeScript tuples cannot place a required element after an optional element`
+            )
+        }
+
+        for (let i = 0; i < n; i++) {
+            tupleItems.push(elemType)
+        }
+
+        if (m > n) {
+            if (hasRest) {
+                throw new Error(
+                    `Unsupported generic array "${assignmentName}": TypeScript tuples cannot place an optional element after an unbounded repetition`
+                )
+            }
+            for (let i = n; i < m; i++) {
+                tupleItems.push(b.tsOptionalType(wrapArrayElementType(elemType)))
+            }
+            hasOptional = true
+        }
+    }
+
+    return b.tsTupleType(tupleItems)
 }
 
 function parseObjectType (props: Property[], options: TransformSettings): ObjectBody {

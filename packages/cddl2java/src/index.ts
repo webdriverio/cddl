@@ -224,6 +224,7 @@ async function createPropertyClasses (assignments: Assignment[]) {
             const mapKey: MapKey = [scopeCamelCase, propClassName]
 
             const props = new Map<string, { type: string, isLiteral: boolean }>()
+            const pendingRangeTypes: string[] = []
             for (const property of assignment.Properties) {
                 if (Array.isArray(property) || !property.Name) {
                     continue
@@ -305,13 +306,28 @@ async function createPropertyClasses (assignments: Assignment[]) {
 
                 if (isRangeKeyProperty(property)) {
                     const keyType = isFloatRange(getRangeKeyRange(property)) ? 'Double' : 'Long'
-                    props.set('entries', { type: `Map<${keyType}, ${finalType}>`, isLiteral: false })
+                    pendingRangeTypes.push(`Map<${keyType}, ${finalType}>`)
                     continue
                 }
                 props.set(parsePropertyName(property.Name), { type: finalType, isLiteral })
             }
 
-            if (props.size > 0) {
+            const rangeProps: Array<[string, string]> = []
+            const usedFieldNames = new Set(props.keys())
+            for (const rangeMapType of pendingRangeTypes) {
+                let candidate = 'entries'
+                if (usedFieldNames.has(candidate)) {
+                    candidate = 'rangeEntries'
+                    let idx = 2
+                    while (usedFieldNames.has(candidate)) {
+                        candidate = `rangeEntries${idx++}`
+                    }
+                }
+                usedFieldNames.add(candidate)
+                rangeProps.push([candidate, rangeMapType])
+            }
+
+            if (props.size > 0 || rangeProps.length > 0) {
                 let code = ''
                 if (!javaPropFiles.has(mapKey)) {
                     const implementsExtension = allGroupEnums.find(({ name, enums }) => name && enums.includes(`${scopeCamelCase.toLowerCase()}.${propClassName}`))
@@ -331,7 +347,10 @@ public class ${propClassName}${implementsExtension ? ` implements ${implementsEx
 `
                 }
 
-                const assignableProps = Array.from(props.entries()).filter(([_, { isLiteral }]: [string, { type: string, isLiteral: boolean }]) => !isLiteral)
+                const assignableProps: Array<[string, { type: string, isLiteral: boolean }]> = [
+                    ...Array.from(props.entries()).filter(([_, { isLiteral }]) => !isLiteral),
+                    ...rangeProps.map(([fieldName, mapType]): [string, { type: string, isLiteral: boolean }] => [fieldName, { type: mapType, isLiteral: false }])
+                ]
                 const literalProps = Array.from(props.entries()).filter(([_, { isLiteral }]: [string, { type: string, isLiteral: boolean }]) => isLiteral)
 
                 // Add constructor
@@ -354,7 +373,11 @@ public class ${propClassName}${implementsExtension ? ` implements ${implementsEx
     }
 `
                 // Add properties and getters
-                for (const [prop, { type, isLiteral }] of props.entries()) {
+                const allFields: Array<[string, { type: string, isLiteral: boolean }]> = [
+                    ...Array.from(props.entries()),
+                    ...rangeProps.map(([fieldName, mapType]): [string, { type: string, isLiteral: boolean }] => [fieldName, { type: mapType, isLiteral: false }])
+                ]
+                for (const [prop, { type, isLiteral }] of allFields) {
                     const propName = parsePropertyName(prop)
                     const propNameCamelCase = propName[0].toUpperCase() + propName.slice(1)
                     // Use String type for literals
@@ -373,16 +396,23 @@ public class ${propClassName}${implementsExtension ? ` implements ${implementsEx
                 }
 
                 // Add asMap method for command parameters
+                const mapKeyType = rangeProps.length > 0 ? 'Object' : 'String'
+                const mapStatements = [
+                    ...Array.from(props.entries()).map(([prop]: [string, { type: string, isLiteral: boolean }]) =>
+                        `toReturn.put("${parsePropertyName(prop)}", this.${prop});`
+                    ),
+                    ...rangeProps.map(([fieldName]) =>
+                        `if (this.${fieldName} != null) {\n            toReturn.putAll(this.${fieldName});\n        }`
+                    )
+                ]
                 code += `
     /**
      * Converts this object to a map for use with BiDi protocol
      * @return Map representation of this object
      */
-    public Map<String, Object> asMap() {
-        Map<String, Object> toReturn = new HashMap<>();
-        ${Array.from(props.entries()).map(([prop]: [string, { type: string, isLiteral: boolean }]) =>
-          `toReturn.put("${parsePropertyName(prop)}", this.${prop});`
-        ).join(`
+    public Map<${mapKeyType}, Object> asMap() {
+        Map<${mapKeyType}, Object> toReturn = new HashMap<>();
+        ${mapStatements.join(`
         `)}
         return toReturn;
     }
@@ -656,14 +686,26 @@ async function createResultClasses (assignments: Assignment[]) {
         const props = new Map<string, { type: string, isLiteral: boolean }>()
 
         if ('Properties' in assignment && assignment.Properties) {
+            const pendingResultRangeTypes: string[] = []
             for (const property of assignment.Properties as Property[]) {
                 const { type, isLiteral } = parseType(property.Type)
                 if (isRangeKeyProperty(property)) {
                     const keyType = isFloatRange(getRangeKeyRange(property)) ? 'Double' : 'Long'
-                    props.set('entries', { type: `Map<${keyType}, ${type}>`, isLiteral: false })
+                    pendingResultRangeTypes.push(`Map<${keyType}, ${type}>`)
                     continue
                 }
                 props.set(parsePropertyName(property.Name), { type, isLiteral })
+            }
+            for (const rangeMapType of pendingResultRangeTypes) {
+                let candidate = 'entries'
+                if (props.has(candidate)) {
+                    candidate = 'rangeEntries'
+                    let idx = 2
+                    while (props.has(candidate)) {
+                        candidate = `rangeEntries${idx++}`
+                    }
+                }
+                props.set(candidate, { type: rangeMapType, isLiteral: false })
             }
         }
 

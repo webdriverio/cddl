@@ -148,14 +148,17 @@ function generateGroup (group: Group, ctx: Context): string {
         const prop = props[0]
         const propType = Array.isArray(prop.Type) ? prop.Type : [prop.Type]
         const rangeKey = getRangeKeyRange(prop)
-        if (propType.length === 1 && (Object.keys(NATIVE_TYPE_MAP).includes(prop.Name) || rangeKey !== undefined)) {
+        if (Object.keys(NATIVE_TYPE_MAP).includes(prop.Name) || rangeKey !== undefined) {
             const keyType = rangeKey !== undefined
                 ? (isFloatRange(rangeKey) ? 'float' : 'int')
                 : NATIVE_TYPE_MAP[prop.Name]
             if (keyType === 'Any') {
                 ctx.typingImports.add('Any')
             }
-            const valType = resolveType(propType[0], ctx)
+            const valTypes = propType.map((t) => resolveType(t, ctx))
+            const valType = valTypes.length === 1
+                ? valTypes[0]
+                : (ctx.typingImports.add('Union'), `Union[${valTypes.join(', ')}]`)
             return `${comments}${name} = dict[${keyType}, ${valType}]`
         }
     }
@@ -650,7 +653,13 @@ function resolveType (t: PropertyType, ctx: Context, options: ResolveTypeOptions
                 if (keyType === 'Any') {
                     ctx.typingImports.add('Any')
                 }
-                const valType = resolveType(((props[0] as Property).Type as PropertyType[])[0], ctx, options)
+                const rawTypes = Array.isArray((props[0] as Property).Type)
+                    ? (props[0] as Property).Type as PropertyType[]
+                    : [(props[0] as Property).Type as PropertyType]
+                const valTypes = rawTypes.map((item) => resolveType(item, ctx, options))
+                const valType = valTypes.length === 1
+                    ? valTypes[0]
+                    : (ctx.typingImports.add('Union'), `Union[${valTypes.join(', ')}]`)
                 return `dict[${keyType}, ${valType}]`
             }
 
@@ -1210,7 +1219,7 @@ function isConcreteGroupBase (group: Group): boolean {
     }
 
     const properties = group.Properties as Property[]
-    if (properties.length === 1 && Object.keys(NATIVE_TYPE_MAP).includes(properties[0].Name)) {
+    if (properties.length === 1 && (Object.keys(NATIVE_TYPE_MAP).includes(properties[0].Name) || isRangeKeyProperty(properties[0]))) {
         return false
     }
 

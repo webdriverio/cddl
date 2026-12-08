@@ -471,4 +471,97 @@ describe('transform edge cases', () => {
         expect(output).toContain('export interface MixedMap {')
         expect(output).toContain('[key: number]: number | undefined;')
     })
+
+    it('should preserve Occurrence counts in generic arrays and reject unsupported tuple layouts', () => {
+        const output = transform([
+            {
+                ...array('packet', [
+                    unnamedProperty(groupRef('t')),
+                    unnamedProperty(groupRef('t'), { Occurrence: { n: 0, m: Infinity } })
+                ]),
+                GenericParameters: ['t']
+            },
+            {
+                ...array('maybe-pair', [
+                    unnamedProperty(groupRef('t')),
+                    unnamedProperty(groupRef('t'), { Occurrence: { n: 0, m: 1 } })
+                ]),
+                GenericParameters: ['t']
+            },
+            {
+                ...array('list-of', [
+                    unnamedProperty(groupRef('t'), { Occurrence: { n: 0, m: Infinity } })
+                ]),
+                GenericParameters: ['t']
+            },
+            {
+                ...array('non-empty', [
+                    unnamedProperty(groupRef('t'), { Occurrence: { n: 1, m: Infinity } })
+                ]),
+                GenericParameters: ['t']
+            }
+        ])
+
+        expect(output).toContain('export type Packet<T> = [T, ...T[]];')
+        expect(output).toContain('export type MaybePair<T> = [T, T?];')
+        expect(output).toContain('export type ListOf<T> = T[];')
+        expect(output).toContain('export type NonEmpty<T> = [T, ...T[]];')
+
+        const unionTupleOutput = transform([
+            {
+                ...array('leading-rest', [
+                    unnamedProperty(groupRef('t'), { Occurrence: { n: 0, m: Infinity } }),
+                    unnamedProperty(groupRef('t'))
+                ]),
+                GenericParameters: ['t']
+            },
+            {
+                ...array('union-opt', [
+                    unnamedProperty(groupRef('t')),
+                    unnamedProperty([groupRef('t'), groupRef('u')], { Occurrence: { n: 0, m: 1 } })
+                ]),
+                GenericParameters: ['t', 'u']
+            },
+            {
+                ...array('union-rest', [
+                    unnamedProperty(groupRef('t')),
+                    unnamedProperty([groupRef('t'), groupRef('u')], { Occurrence: { n: 0, m: Infinity } })
+                ]),
+                GenericParameters: ['t', 'u']
+            }
+        ])
+        expect(unionTupleOutput).toContain('export type LeadingRest<T> = [...T[], T];')
+        expect(unionTupleOutput).toContain('export type UnionOpt<T, U> = [T, (T | U)?];')
+        expect(unionTupleOutput).toContain('export type UnionRest<T, U> = [T, ...(T | U)[]];')
+
+        expect(() => transform([
+            {
+                ...array('opt-after-rest', [
+                    unnamedProperty(groupRef('t'), { Occurrence: { n: 0, m: Infinity } }),
+                    unnamedProperty(groupRef('t'), { Occurrence: { n: 0, m: 1 } })
+                ]),
+                GenericParameters: ['t']
+            }
+        ])).toThrow('TypeScript tuples cannot place an optional element after an unbounded repetition')
+
+        expect(() => transform([
+            {
+                ...array('double-rest', [
+                    unnamedProperty(groupRef('t'), { Occurrence: { n: 0, m: Infinity } }),
+                    unnamedProperty(groupRef('t'), { Occurrence: { n: 0, m: Infinity } })
+                ]),
+                GenericParameters: ['t']
+            }
+        ])).toThrow('TypeScript tuples cannot express multiple unbounded repetitions')
+
+        expect(() => transform([
+            {
+                ...array('opt-before-req', [
+                    unnamedProperty(groupRef('t'), { Occurrence: { n: 0, m: 1 } }),
+                    unnamedProperty(groupRef('t'))
+                ]),
+                GenericParameters: ['t']
+            }
+        ])).toThrow('TypeScript tuples cannot place a required element after an optional element')
+    })
 })

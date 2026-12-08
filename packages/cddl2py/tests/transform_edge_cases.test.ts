@@ -739,9 +739,31 @@ describe('transform edge cases', () => {
                     Occurrence: { n: 0, m: Infinity },
                     KeyType: rangeKey as any
                 })
+            ]),
+            group('poly-ports', [
+                property('3..255', ['int', 'tstr'], {
+                    Occurrence: { n: 0, m: Infinity },
+                    KeyType: rangeKey as any
+                })
+            ]),
+            group('holder', [
+                property('inline-map', {
+                    Type: 'group',
+                    Name: '',
+                    IsChoiceAddition: false,
+                    Properties: [
+                        property('3..255', ['int', 'tstr'], {
+                            Occurrence: { n: 0, m: Infinity },
+                            KeyType: rangeKey as any
+                        })
+                    ],
+                    Comments: []
+                } as any)
             ])
         ])
         expect(output).toContain('Ports = dict[int, int]')
+        expect(output).toContain('PolyPorts = dict[int, Union[int, str]]')
+        expect(output).toContain('inline_map: dict[int, Union[int, str]]')
         expect(output).not.toContain('3..255')
 
         expect(() => transform([
