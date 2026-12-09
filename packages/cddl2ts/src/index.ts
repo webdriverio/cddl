@@ -702,7 +702,42 @@ function buildGenericArrayTSType (
     return b.tsTupleType(tupleItems)
 }
 
+function isNumericPropertyName (name: string): boolean {
+    if (name.length === 0) {
+        return false
+    }
+    const num = Number(name)
+    return Number.isFinite(num) && String(num) === name
+}
+
+function dedupeTSTypes (types: TSTypeKind[]): TSTypeKind[] {
+    const seen = new Set<string>()
+    const unique: TSTypeKind[] = []
+    for (const typeNode of types) {
+        const key = print(typeNode).code
+        if (seen.has(key)) {
+            continue
+        }
+        seen.add(key)
+        unique.push(typeNode)
+    }
+    return unique
+}
+
 function parseObjectType (props: Property[], options: TransformSettings): ObjectBody {
+    const namedPropInfo: { isNumeric: boolean, types: TSTypeKind[] }[] = []
+    for (const prop of props) {
+        if (isUnNamedProperty(prop) || isExtensibleRecordProperty(prop)) {
+            continue
+        }
+        const cddlType: PropertyType[] = Array.isArray(prop.Type) ? prop.Type : [prop.Type]
+        const parsed = flattenUnionMembers(cddlType.map((t) => parseUnionType(t, options)))
+        namedPropInfo.push({
+            isNumeric: isNumericPropertyName(prop.Name),
+            types: parsed
+        })
+    }
+
     const propItems: ObjectBody = []
     for (const prop of props) {
         /**
@@ -725,15 +760,36 @@ function parseObjectType (props: Property[], options: TransformSettings): Object
 
         if (isExtensibleRecordProperty(prop)) {
             const keyIdentifier = b.identifier('key')
+            const isNumericIndex = isRangeKeyProperty(prop)
             keyIdentifier.typeAnnotation = b.tsTypeAnnotation(getRecordKeyTSType(prop))
+
+            const baseMembers = flattenUnionMembers(cddlType.map((t) => parseUnionType(t, options)))
+            const hasTopType = baseMembers.some(
+                (member) => member.type === 'TSAnyKeyword' || member.type === 'TSUnknownKeyword'
+            )
+            const hasTypeRef = baseMembers.some((member) => member.type === 'TSTypeReference')
+            const shouldWidenForNamedProps =
+                !hasTopType &&
+                (typeof prop.KeyType === 'string' || isNumericIndex || !hasTypeRef)
+
+            const compatibleNamedTypes = shouldWidenForNamedProps
+                ? namedPropInfo
+                    .filter((info) => (!isNumericIndex || info.isNumeric))
+                    .flatMap((info) => info.types)
+                : []
+
+            const indexValueMembers = dedupeTSTypes([
+                ...baseMembers,
+                ...compatibleNamedTypes,
+                b.tsUndefinedKeyword()
+            ])
 
             const indexSignature = b.tsIndexSignature(
                 [keyIdentifier],
                 b.tsTypeAnnotation(
-                    b.tsUnionType([
-                        ...cddlType.map((t) => parseUnionType(t, options)),
-                        b.tsUndefinedKeyword()
-                    ])
+                    indexValueMembers.length === 1
+                        ? indexValueMembers[0]
+                        : b.tsUnionType(indexValueMembers)
                 )
             )
             indexSignature.comments = comments.length

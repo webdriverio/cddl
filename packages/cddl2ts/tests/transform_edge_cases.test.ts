@@ -481,6 +481,21 @@ describe('transform edge cases', () => {
         ])
         expect(cutArrowOutput).toContain('export type CutArrowMap = Record<string, number | string>;')
         expect(cutArrowOutput).toContain('export interface ColonField {')
+
+        const mixedCutArrowOutput = transform([
+            group('mixed-cut-arrow', [
+                property('name', 'tstr', { HasCut: true }),
+                property('tstr', ['int'], { HasCut: true, KeyType: 'tstr' as any, Occurrence: { n: 0, m: Infinity } })
+            ]),
+            group('mixed-numeric-key', [
+                property('0', 'tstr', { HasCut: true }),
+                property('3..255', ['int'], { Occurrence: { n: 0, m: Infinity }, KeyType: rangeKey as any })
+            ])
+        ])
+        expect(mixedCutArrowOutput).toContain('export interface MixedCutArrow {')
+        expect(mixedCutArrowOutput).toContain('[key: string]: number | string | undefined;')
+        expect(mixedCutArrowOutput).toContain('export interface MixedNumericKey {')
+        expect(mixedCutArrowOutput).toContain('[key: number]: number | string | undefined;')
     })
 
     it('should preserve Occurrence counts in generic arrays and reject unsupported tuple layouts', () => {
