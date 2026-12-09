@@ -726,17 +726,14 @@ function dedupeTSTypes (types: TSTypeKind[]): TSTypeKind[] {
 
 function parseObjectType (props: Property[], options: TransformSettings): ObjectBody {
     const namedPropInfo: { isNumeric: boolean, types: TSTypeKind[] }[] = []
-    for (const prop of props) {
-        if (isUnNamedProperty(prop) || isExtensibleRecordProperty(prop)) {
-            continue
-        }
-        const cddlType: PropertyType[] = Array.isArray(prop.Type) ? prop.Type : [prop.Type]
-        const parsed = flattenUnionMembers(cddlType.map((t) => parseUnionType(t, options)))
-        namedPropInfo.push({
-            isNumeric: isNumericPropertyName(prop.Name),
-            types: parsed
-        })
-    }
+    const pendingIndexes: {
+        slotIndex: number
+        prop: Property
+        keyIdentifier: types.namedTypes.Identifier
+        isNumericIndex: boolean
+        baseMembers: TSTypeKind[]
+        comments: string[]
+    }[] = []
 
     const propItems: ObjectBody = []
     for (const prop of props) {
@@ -760,42 +757,21 @@ function parseObjectType (props: Property[], options: TransformSettings): Object
 
         if (isExtensibleRecordProperty(prop)) {
             const keyIdentifier = b.identifier('key')
-            const isNumericIndex = isRangeKeyProperty(prop)
-            keyIdentifier.typeAnnotation = b.tsTypeAnnotation(getRecordKeyTSType(prop))
+            const keyTSType = getRecordKeyTSType(prop)
+            const isNumericIndex = keyTSType.type === 'TSNumberKeyword'
+            keyIdentifier.typeAnnotation = b.tsTypeAnnotation(keyTSType)
 
             const baseMembers = flattenUnionMembers(cddlType.map((t) => parseUnionType(t, options)))
-            const hasTopType = baseMembers.some(
-                (member) => member.type === 'TSAnyKeyword' || member.type === 'TSUnknownKeyword'
-            )
-            const hasTypeRef = baseMembers.some((member) => member.type === 'TSTypeReference')
-            const shouldWidenForNamedProps =
-                !hasTopType &&
-                (typeof prop.KeyType === 'string' || isNumericIndex || !hasTypeRef)
-
-            const compatibleNamedTypes = shouldWidenForNamedProps
-                ? namedPropInfo
-                    .filter((info) => (!isNumericIndex || info.isNumeric))
-                    .flatMap((info) => info.types)
-                : []
-
-            const indexValueMembers = dedupeTSTypes([
-                ...baseMembers,
-                ...compatibleNamedTypes,
-                b.tsUndefinedKeyword()
-            ])
-
-            const indexSignature = b.tsIndexSignature(
-                [keyIdentifier],
-                b.tsTypeAnnotation(
-                    indexValueMembers.length === 1
-                        ? indexValueMembers[0]
-                        : b.tsUnionType(indexValueMembers)
-                )
-            )
-            indexSignature.comments = comments.length
-                ? [b.commentBlock(`*\n *${comments.join('\n *')}\n `)]
-                : []
-            propItems.push(indexSignature)
+            const slotIndex = propItems.length
+            propItems.push(null as unknown as ObjectBody[number])
+            pendingIndexes.push({
+                slotIndex,
+                prop,
+                keyIdentifier,
+                isNumericIndex,
+                baseMembers,
+                comments
+            })
             continue
         }
 
@@ -820,11 +796,53 @@ function parseObjectType (props: Property[], options: TransformSettings): Object
             throw new Error(`Couldn't parse property ${JSON.stringify(t)}`)
         })
 
-        const typeAnnotation = b.tsTypeAnnotation(b.tsUnionType(flattenUnionMembers(type)))
+        const flattenedTypes = flattenUnionMembers(type)
+        namedPropInfo.push({
+            isNumeric: isNumericPropertyName(prop.Name),
+            types: flattenedTypes
+        })
+
+        const typeAnnotation = b.tsTypeAnnotation(b.tsUnionType(flattenedTypes))
         const isOptional = prop.Occurrence.n === 0
         const propSignature = b.tsPropertySignature(id, typeAnnotation, isOptional)
         propSignature.comments = comments.length ? [b.commentBlock(`*\n *${comments.join('\n *')}\n `)] : []
         propItems.push(propSignature)
+    }
+
+    for (const pending of pendingIndexes) {
+        const { slotIndex, prop, keyIdentifier, isNumericIndex, baseMembers, comments } = pending
+        const hasTopType = baseMembers.some(
+            (member) => member.type === 'TSAnyKeyword' || member.type === 'TSUnknownKeyword'
+        )
+        const hasTypeRef = baseMembers.some((member) => member.type === 'TSTypeReference')
+        const shouldWidenForNamedProps =
+            !hasTopType &&
+            (typeof prop.KeyType === 'string' || isNumericIndex || !hasTypeRef)
+
+        const compatibleNamedTypes = shouldWidenForNamedProps
+            ? namedPropInfo
+                .filter((info) => (!isNumericIndex || info.isNumeric))
+                .flatMap((info) => info.types)
+            : []
+
+        const indexValueMembers = dedupeTSTypes([
+            ...baseMembers,
+            ...compatibleNamedTypes,
+            b.tsUndefinedKeyword()
+        ])
+
+        const indexSignature = b.tsIndexSignature(
+            [keyIdentifier],
+            b.tsTypeAnnotation(
+                indexValueMembers.length === 1
+                    ? indexValueMembers[0]
+                    : b.tsUnionType(indexValueMembers)
+            )
+        )
+        indexSignature.comments = comments.length
+            ? [b.commentBlock(`*\n *${comments.join('\n *')}\n `)]
+            : []
+        propItems[slotIndex] = indexSignature
     }
 
     return propItems

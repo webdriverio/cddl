@@ -490,12 +490,18 @@ describe('transform edge cases', () => {
             group('mixed-numeric-key', [
                 property('0', 'tstr', { HasCut: true }),
                 property('3..255', ['int'], { Occurrence: { n: 0, m: Infinity }, KeyType: rangeKey as any })
+            ]),
+            group('mixed-uint-key', [
+                property('name', 'tstr', { HasCut: true }),
+                property('uint', ['int'], { Occurrence: { n: 0, m: Infinity } })
             ])
         ])
         expect(mixedCutArrowOutput).toContain('export interface MixedCutArrow {')
         expect(mixedCutArrowOutput).toContain('[key: string]: number | string | undefined;')
         expect(mixedCutArrowOutput).toContain('export interface MixedNumericKey {')
         expect(mixedCutArrowOutput).toContain('[key: number]: number | string | undefined;')
+        expect(mixedCutArrowOutput).toContain('export interface MixedUintKey {')
+        expect(mixedCutArrowOutput).toMatch(/interface MixedUintKey \{[\s\S]*\[key: number\]: number \| undefined;/)
     })
 
     it('should preserve Occurrence counts in generic arrays and reject unsupported tuple layouts', () => {
