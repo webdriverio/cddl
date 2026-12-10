@@ -1,7 +1,7 @@
 import url from 'node:url'
 import path from 'node:path'
 import { describe, it, expect } from 'vitest'
-import { parse } from 'cddl'
+import { parse, Type } from 'cddl'
 import { transform } from '../src/index.js'
 import type { Variable, Group, Array as CDDLArray } from 'cddl'
 import { normalizeSnapshotOutput } from './snapshot.js'
@@ -282,6 +282,199 @@ describe('transform', () => {
             }
             const output = transform([assignment])
             expect(output).toContain('typealias MyList = List<Int>')
+        })
+
+        it('should transform constrained choices, inline arrays, nested operators, and byte literals', () => {
+            const output = transform([
+                {
+                    Type: 'array',
+                    Name: 'choice-arr',
+                    Values: [{
+                        HasCut: false,
+                        Occurrence: { n: 1, m: 1 },
+                        Name: '',
+                        Type: [
+                            { Type: 'literal', Value: 0, Unwrapped: false },
+                            { Type: ['int', 'tstr'], Operator: { Type: 'default', Value: { Type: 'literal', Value: 0, Unwrapped: false } } }
+                        ],
+                        Comments: []
+                    }],
+                    Comments: []
+                },
+                {
+                    Type: 'variable',
+                    Name: 'inline-arr',
+                    IsChoiceAddition: false,
+                    PropertyType: {
+                        Type: {
+                            Type: 'array',
+                            Name: '',
+                            Values: [{ HasCut: false, Occurrence: { n: 1, m: 1 }, Name: '', Type: 'int', Comments: [] }],
+                            Comments: []
+                        },
+                        Operator: { Type: 'within', Value: { Type: 'group', Value: 'allowed', Unwrapped: false } }
+                    },
+                    Comments: []
+                },
+                {
+                    Type: 'variable',
+                    Name: 'nested-op',
+                    IsChoiceAddition: false,
+                    PropertyType: {
+                        Type: { Type: Type.FLOAT, Operator: { Type: 'ge', Value: { Type: 'literal', Value: 0, Unwrapped: false, IsFloat: true } } },
+                        Operator: { Type: 'default', Value: { Type: 'literal', Value: 1, Unwrapped: false, IsFloat: true } }
+                    },
+                    Comments: []
+                },
+                {
+                    Type: 'variable',
+                    Name: 'byte-lit',
+                    IsChoiceAddition: false,
+                    PropertyType: { Type: 'literal', Value: "h'0102'", Unwrapped: false, IsBytes: true },
+                    Comments: []
+                }
+            ])
+            expect(output).toContain('typealias ChoiceArr = List<Any?>')
+            expect(output).toContain('typealias InlineArr = List<Int>')
+            expect(output).toContain('typealias NestedOp = Double')
+            expect(output).toContain('typealias ByteLit = ByteArray')
+        })
+
+        it('should emit numeric Map for range keys and reject generics clearly', () => {
+            const output = transform([
+                {
+                    Type: 'group',
+                    Name: 'ports',
+                    IsChoiceAddition: false,
+                    Properties: [{
+                        HasCut: false,
+                        Occurrence: { n: 0, m: Infinity },
+                        Name: '3..255',
+                        KeyType: {
+                            Type: 'range',
+                            Value: {
+                                Min: { Type: 'literal', Value: 3, Unwrapped: false },
+                                Max: { Type: 'literal', Value: 255, Unwrapped: false },
+                                Inclusive: true
+                            },
+                            Unwrapped: false
+                        },
+                        Type: ['int'],
+                        Comments: []
+                    }],
+                    Comments: []
+                } as any
+            ])
+            expect(output).toContain('typealias Ports = Map<Long, Int>')
+            const unionMap = transform([
+                {
+                    Type: 'group',
+                    Name: 'poly-map',
+                    IsChoiceAddition: false,
+                    Properties: [{
+                        HasCut: false,
+                        Occurrence: { n: 0, m: Infinity },
+                        Name: '3..255',
+                        KeyType: {
+                            Type: 'range',
+                            Value: {
+                                Min: { Type: 'literal', Value: 3, Unwrapped: false },
+                                Max: { Type: 'literal', Value: 255, Unwrapped: false },
+                                Inclusive: true
+                            },
+                            Unwrapped: false
+                        },
+                        Type: ['int', 'tstr'],
+                        Comments: []
+                    }],
+                    Comments: []
+                } as any
+            ])
+            expect(unionMap).toContain('typealias PolyMap = Map<Long, Any?>')
+            expect(() => transform([
+                {
+                    Type: 'group',
+                    Name: 'mixed',
+                    IsChoiceAddition: false,
+                    Properties: [
+                        {
+                            HasCut: false,
+                            Occurrence: { n: 1, m: 1 },
+                            Name: 'name',
+                            Type: ['tstr'],
+                            Comments: []
+                        },
+                        {
+                            HasCut: false,
+                            Occurrence: { n: 0, m: Infinity },
+                            Name: '3..255',
+                            KeyType: {
+                                Type: 'range',
+                                Value: {
+                                    Min: { Type: 'literal', Value: 3, Unwrapped: false },
+                                    Max: { Type: 'literal', Value: 255, Unwrapped: false },
+                                    Inclusive: true
+                                },
+                                Unwrapped: false
+                            },
+                            Type: ['int'],
+                            Comments: []
+                        }
+                    ],
+                    Comments: []
+                } as any
+            ])).toThrow('Kotlin data classes cannot combine named properties with numeric range-keyed map entries')
+            expect(() => transform([
+                {
+                    Type: 'group',
+                    Name: 'range-map',
+                    IsChoiceAddition: false,
+                    Properties: [{
+                        HasCut: false,
+                        Occurrence: { n: 0, m: Infinity },
+                        Name: '3..255',
+                        KeyType: {
+                            Type: 'range',
+                            Value: {
+                                Min: { Type: 'literal', Value: 3, Unwrapped: false },
+                                Max: { Type: 'literal', Value: 255, Unwrapped: false },
+                                Inclusive: true
+                            },
+                            Unwrapped: false
+                        },
+                        Type: ['int'],
+                        Comments: []
+                    }],
+                    Comments: []
+                } as any,
+                {
+                    Type: 'variable',
+                    Name: 'range-alias',
+                    IsChoiceAddition: false,
+                    PropertyType: { Type: 'group', Value: 'range-map', Unwrapped: false },
+                    Comments: []
+                } as any,
+                {
+                    Type: 'group',
+                    Name: 'aliased-mixed',
+                    IsChoiceAddition: false,
+                    Properties: [
+                        { HasCut: false, Occurrence: { n: 1, m: 1 }, Name: 'name', Type: ['tstr'], Comments: [] },
+                        { HasCut: false, Occurrence: { n: 1, m: 1 }, Name: '', Type: [{ Type: 'group', Value: 'range-alias', Unwrapped: false }], Comments: [] }
+                    ],
+                    Comments: []
+                } as any
+            ])).toThrow('Kotlin data classes cannot mix numeric range-keyed map entries into named properties')
+            expect(() => transform([
+                {
+                    Type: 'variable',
+                    Name: 'box',
+                    IsChoiceAddition: false,
+                    PropertyType: 'int',
+                    Comments: [],
+                    GenericParameters: ['t']
+                }
+            ])).toThrow('Generic CDDL rules and references are not yet supported by cddl2kotlin')
         })
     })
 

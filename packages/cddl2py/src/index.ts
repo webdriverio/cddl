@@ -1,8 +1,10 @@
 import {
+    assertNoGenerics,
+    getRangeKeyRange,
     getRegexpPattern,
     isCDDLArray, isGroup, isNamedGroupReference, isLiteralWithValue,
     isNativeTypeWithOperator, isUnNamedProperty, isPropertyReference,
-    isRange, isFloatRange, isVariable, pascalCase,
+    isRange, isRangeKeyProperty, isFloatRange, isVariable, pascalCase,
     type Assignment, type NativeTypeWithOperator, type PropertyType, type PropertyReference,
     type Property, type Array as CDDLArray, type Operator, type Group,
     type Variable, type Comment, type Tag
@@ -32,6 +34,7 @@ interface ResolveTypeOptions {
 const STRING_RECORD_KEY_TYPES = new Set(['str', 'text', 'tstr'])
 
 export function transform (assignments: Assignment[], options?: TransformOptions): string {
+    assertNoGenerics(assignments, 'cddl2py')
     const ctx: Context = {
         pydantic: options?.pydantic ?? false,
         typingImports: new Set(),
@@ -144,12 +147,18 @@ function generateGroup (group: Group, ctx: Context): string {
     if (props.length === 1) {
         const prop = props[0]
         const propType = Array.isArray(prop.Type) ? prop.Type : [prop.Type]
-        if (propType.length === 1 && Object.keys(NATIVE_TYPE_MAP).includes(prop.Name)) {
-            const keyType = NATIVE_TYPE_MAP[prop.Name]
+        const rangeKey = getRangeKeyRange(prop)
+        if (isSinglePropertyMapKey(prop, propType.length)) {
+            const keyType = rangeKey !== undefined
+                ? (isFloatRange(rangeKey) ? 'float' : 'int')
+                : NATIVE_TYPE_MAP[prop.Name]
             if (keyType === 'Any') {
                 ctx.typingImports.add('Any')
             }
-            const valType = resolveType(propType[0], ctx)
+            const valTypes = propType.map((t) => resolveType(t, ctx))
+            const valType = valTypes.length === 1
+                ? valTypes[0]
+                : (ctx.typingImports.add('Union'), `Union[${valTypes.join(', ')}]`)
             return `${comments}${name} = dict[${keyType}, ${valType}]`
         }
     }
@@ -490,10 +499,31 @@ function generateField (prop: Property, ctx: Context): string | null {
     return `    ${propName}: ${typeStr}${commentSuffix}`
 }
 
+function isSinglePropertyMapKey (prop: Property, valueCount: number): boolean {
+    if (isUnNamedProperty(prop)) {
+        return false
+    }
+    if (isRangeKeyProperty(prop)) {
+        return true
+    }
+    if (typeof prop.KeyType === 'string' && Object.keys(NATIVE_TYPE_MAP).includes(prop.KeyType)) {
+        return true
+    }
+    if (!Object.keys(NATIVE_TYPE_MAP).includes(prop.Name)) {
+        return false
+    }
+    return valueCount === 1 || !prop.HasCut || prop.Occurrence.m === Infinity
+}
+
 function isExtensibleRecordProperty (prop: Property): boolean {
-    return !isUnNamedProperty(prop) &&
-        prop.Occurrence.m === Infinity &&
-        !prop.HasCut &&
+    if (isUnNamedProperty(prop)) {
+        return false
+    }
+    if (isRangeKeyProperty(prop)) {
+        return true
+    }
+    return prop.Occurrence.m === Infinity &&
+        (!prop.HasCut || typeof prop.KeyType === 'string') &&
         STRING_RECORD_KEY_TYPES.has(prop.Name)
 }
 
@@ -577,14 +607,6 @@ function resolveType (t: PropertyType, ctx: Context, options: ResolveTypeOptions
         return mapped
     }
 
-    if (isNativeTypeWithOperator(t) && NATIVE_TYPE_MAP[(t.Type as any).Type]) {
-        const mapped = NATIVE_TYPE_MAP[(t.Type as any).Type]
-        if (mapped === 'Any') {
-            ctx.typingImports.add('Any')
-        }
-        return mapped
-    }
-
     if (isPropertyReference(t) && (t as PropertyReference).Value === 'null' && !isLiteralWithValue(t)) {
         // a bare `null` reference is the null type; a quoted "null" is a string literal
         return 'None'
@@ -639,12 +661,22 @@ function resolveType (t: PropertyType, ctx: Context, options: ResolveTypeOptions
                 return `Tuple[${items.join(', ')}]`
             }
 
-            if (props.length === 1 && Object.keys(NATIVE_TYPE_MAP).includes((props[0] as Property).Name)) {
-                const keyType = NATIVE_TYPE_MAP[(props[0] as Property).Name]
+            const inlineProp = props.length === 1 ? props[0] as Property : undefined
+            const inlineRawTypes = inlineProp
+                ? (Array.isArray(inlineProp.Type) ? inlineProp.Type as PropertyType[] : [inlineProp.Type as PropertyType])
+                : []
+            const inlineRangeKey = inlineProp ? getRangeKeyRange(inlineProp) : undefined
+            if (inlineProp && isSinglePropertyMapKey(inlineProp, inlineRawTypes.length)) {
+                const keyType = inlineRangeKey !== undefined
+                    ? (isFloatRange(inlineRangeKey) ? 'float' : 'int')
+                    : NATIVE_TYPE_MAP[inlineProp.Name]
                 if (keyType === 'Any') {
                     ctx.typingImports.add('Any')
                 }
-                const valType = resolveType(((props[0] as Property).Type as PropertyType[])[0], ctx, options)
+                const valTypes = inlineRawTypes.map((item) => resolveType(item, ctx, options))
+                const valType = valTypes.length === 1
+                    ? valTypes[0]
+                    : (ctx.typingImports.add('Union'), `Union[${valTypes.join(', ')}]`)
                 return `dict[${keyType}, ${valType}]`
             }
 
@@ -656,6 +688,9 @@ function resolveType (t: PropertyType, ctx: Context, options: ResolveTypeOptions
     }
 
     if (isLiteralWithValue(t)) {
+        if (t.IsBytes) {
+            return 'bytes'
+        }
         ctx.typingImports.add('Literal')
         if (typeof t.Value === 'string') {
             return `Literal["${t.Value}"]`
@@ -701,8 +736,18 @@ function resolveType (t: PropertyType, ctx: Context, options: ResolveTypeOptions
         return isFloatRange((t as PropertyReference).Value) ? 'float' : 'int'
     }
 
-    if (isNativeTypeWithOperator(t) && isNamedGroupReference(t.Type)) {
-        return formatTypeReference(pascalCase((t.Type as unknown as PropertyReference).Value as string), ctx, options)
+    if (isNativeTypeWithOperator(t)) {
+        if (Array.isArray(t.Type) && t.Type.length > 0) {
+            const members = t.Type.map((item) => resolveType(item, ctx, options))
+            if (members.length === 1) {
+                return members[0]
+            }
+            ctx.typingImports.add('Union')
+            return `Union[${members.join(', ')}]`
+        }
+        if (!Array.isArray(t.Type)) {
+            return resolveType(t.Type as PropertyType, ctx, options)
+        }
     }
 
     if (isPropertyReference(t)) {
@@ -746,6 +791,55 @@ function formatTypeReference (typeName: string, ctx: Context, options: ResolveTy
     return `"${typeName}"`
 }
 
+function decodeByteStringLiteral (literal: string): Buffer | null {
+    const lower = literal.toLowerCase()
+    if (lower.startsWith("h'") && literal.endsWith("'")) {
+        const hex = literal.slice(2, -1).replace(/\s+/g, '')
+        if (hex.length % 2 !== 0 || /[^0-9a-fA-F]/.test(hex)) {
+            return null
+        }
+        return Buffer.from(hex, 'hex')
+    }
+    if (lower.startsWith("b64'") && literal.endsWith("'")) {
+        const raw = literal.slice(4, -1).replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/')
+        if (
+            raw.length % 4 === 1 ||
+            !/^[A-Za-z0-9+/]*={0,2}$/.test(raw) ||
+            (raw.includes('=') && raw.length % 4 !== 0)
+        ) {
+            return null
+        }
+        const padLength = (4 - (raw.length % 4)) % 4
+        return Buffer.from(raw + '='.repeat(padLength), 'base64')
+    }
+    if (literal.startsWith("'") && literal.endsWith("'")) {
+        return Buffer.from(literal.slice(1, -1), 'utf8')
+    }
+    return null
+}
+
+function formatPythonBytesLiteral (bytes: Buffer): string {
+    let body = ''
+    for (const byte of bytes) {
+        if (byte === 0x5c) {
+            body += '\\\\'
+        } else if (byte === 0x22) {
+            body += '\\"'
+        } else if (byte === 0x09) {
+            body += '\\t'
+        } else if (byte === 0x0a) {
+            body += '\\n'
+        } else if (byte === 0x0d) {
+            body += '\\r'
+        } else if (byte >= 0x20 && byte <= 0x7e) {
+            body += String.fromCharCode(byte)
+        } else {
+            body += `\\x${byte.toString(16).padStart(2, '0')}`
+        }
+    }
+    return `b"${body}"`
+}
+
 function formatDefaultValue (operator: Operator): string {
     if (operator.Type !== 'default') {
         return ''
@@ -758,6 +852,10 @@ function formatDefaultValue (operator: Operator): string {
 
     const ref = val as PropertyReference
     if (ref.Type === 'literal') {
+        if (ref.IsBytes && typeof ref.Value === 'string') {
+            const bytes = decodeByteStringLiteral(ref.Value)
+            return bytes ? formatPythonBytesLiteral(bytes) : ''
+        }
         if (typeof ref.Value === 'string') {
             return `"${ref.Value}"`
         }
@@ -864,12 +962,14 @@ function getHardDependencies (assignment: Assignment, assignmentsByName: Map<str
     if (!hasChoices) {
         const props = properties as Property[]
 
-        if (props.length === 1 && Object.keys(NATIVE_TYPE_MAP).includes(props[0].Name)) {
+        if (props.length === 1) {
             const propType = Array.isArray(props[0].Type) ? props[0].Type : [props[0].Type]
-            for (const t of propType) {
-                for (const ref of getTypeReferences(t)) {
-                    if (assignmentsByName.has(ref)) {
-                        deps.add(ref)
+            if (isSinglePropertyMapKey(props[0], propType.length)) {
+                for (const t of propType) {
+                    for (const ref of getTypeReferences(t)) {
+                        if (assignmentsByName.has(ref)) {
+                            deps.add(ref)
+                        }
                     }
                 }
             }
@@ -916,10 +1016,10 @@ function getTypeReferences (t: PropertyType): string[] {
     }
 
     if (isNativeTypeWithOperator(t)) {
-        if (isNamedGroupReference(t.Type)) {
-            return [pascalCase((t.Type as unknown as PropertyReference).Value as string)]
+        if (Array.isArray(t.Type)) {
+            return t.Type.flatMap((item) => getTypeReferences(item))
         }
-        return []
+        return getTypeReferences(t.Type as PropertyType)
     }
 
     if (isGroup(t) && !isNamedGroupReference(t) && (t as unknown as Group).Properties) {
@@ -967,8 +1067,8 @@ function getMixinDependencies (type: Property['Type'], assignmentsByName: Map<st
             continue
         }
 
-        if (isNativeTypeWithOperator(value) && isNamedGroupReference(value.Type)) {
-            for (const dependency of getNamedMixinDependencies(pascalCase(value.Type.Value as string), assignmentsByName)) {
+        if (isNativeTypeWithOperator(value)) {
+            for (const dependency of getMixinDependencies(value.Type as Property['Type'], assignmentsByName)) {
                 deps.add(dependency)
             }
             continue
@@ -1028,8 +1128,8 @@ function getReferencedMixinName (propertyType: PropertyType): string | undefined
         return pascalCase(propertyType.Value as string)
     }
 
-    if (isNativeTypeWithOperator(propertyType) && isNamedGroupReference(propertyType.Type)) {
-        return pascalCase(propertyType.Type.Value as string)
+    if (isNativeTypeWithOperator(propertyType) && !Array.isArray(propertyType.Type)) {
+        return getReferencedMixinName(propertyType.Type as PropertyType)
     }
 
     return undefined
@@ -1138,8 +1238,11 @@ function isConcreteGroupBase (group: Group): boolean {
     }
 
     const properties = group.Properties as Property[]
-    if (properties.length === 1 && Object.keys(NATIVE_TYPE_MAP).includes(properties[0].Name)) {
-        return false
+    if (properties.length === 1) {
+        const propType = Array.isArray(properties[0].Type) ? properties[0].Type : [properties[0].Type]
+        if (isSinglePropertyMapKey(properties[0], propType.length)) {
+            return false
+        }
     }
 
     return true

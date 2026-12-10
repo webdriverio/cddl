@@ -21,7 +21,11 @@ export function isAlphabeticCharacter (ch: string): boolean {
 }
 
 export function isDigit (ch: string): boolean {
-    return !isNaN(ch as unknown as number) && ch !== Tokens.NL && ch !== Tokens.SPACE
+    return typeof ch === 'string' && ch.length === 1 && '0' <= ch && ch <= '9'
+}
+
+export function isHexDigit (ch: string): boolean {
+    return isDigit(ch) || ('a' <= ch && ch <= 'f') || ('A' <= ch && ch <= 'F')
 }
 
 export function hasSpecialNumberCharacter (ch: number) {
@@ -33,14 +37,56 @@ export function hasSpecialNumberCharacter (ch: number) {
     )
 }
 
+export function parseHexFloat (literal: string): number {
+    const negative = literal.startsWith('-')
+    const body = negative ? literal.slice(3) : literal.slice(2)
+    const [mantissaPart, expPart] = body.split(/[pP]/)
+    const [intPart, fracPart = ''] = mantissaPart.split('.')
+    let binExp = parseInt(expPart, 10) - fracPart.length * 4
+    let digits = (intPart + fracPart).replace(/^0+/, '')
+    if (digits.length === 0) {
+        return negative ? -0 : 0
+    }
+    const trimmed = digits.replace(/0+$/, '')
+    binExp += (digits.length - trimmed.length) * 4
+    digits = trimmed
+
+    let value: number
+    if (digits.length <= 13) {
+        value = parseInt(digits, 16)
+    } else {
+        const head = digits.slice(0, 13)
+        const tail = digits.slice(13)
+        binExp += tail.length * 4
+        value = parseInt(head, 16) + [...tail].reduce((acc, d, idx) => acc + parseInt(d, 16) * (16 ** -(idx + 1)), 0)
+    }
+
+    // Scale in bounded power-of-two steps so representable results like 0x0.8p1024
+    // or 0x10p-1075 do not prematurely overflow/underflow when evaluating 2 ** exp.
+    while (binExp !== 0 && value !== 0 && Number.isFinite(value)) {
+        const step = binExp >= -1022 && binExp <= 1023
+            ? binExp
+            : binExp > 0 ? 512 : -512
+        value *= 2 ** step
+        binExp -= step
+    }
+
+    return negative ? -value : value
+}
+
 export function parseNumberValue (token: Token): string | number {
     if (token.Type === Tokens.FLOAT) {
+        if (/^-?0[xX]/.test(token.Literal)) {
+            return parseHexFloat(token.Literal)
+        }
         return parseFloat(token.Literal)
     }
 
     if (
         token.Literal.includes('x') ||
-        token.Literal.includes('b')
+        token.Literal.includes('X') ||
+        token.Literal.includes('b') ||
+        token.Literal.includes('B')
     ) {
         return token.Literal
     }
@@ -146,6 +192,60 @@ export function isFloatRange (range: any): boolean {
 export function isLiteralWithValue (t: any): t is {
     Type: 'literal'
     Value: unknown
+    IsBytes?: boolean
 } {
     return t && t.Type === 'literal' && 'Value' in t
+}
+
+export function getRangeKeyRange (prop: Property): any | undefined {
+    const key = prop.KeyType as any
+    if (!key || typeof key !== 'object' || !('Type' in key)) {
+        return undefined
+    }
+    if (key.Type === 'range') {
+        return key.Value
+    }
+    if (typeof key.Type === 'object' && key.Type?.Type === 'range') {
+        return key.Type.Value
+    }
+    return undefined
+}
+
+export function isRangeKeyProperty (prop: Property): boolean {
+    return getRangeKeyRange(prop) !== undefined
+}
+
+function nodeContainsGenerics (node: unknown, seen = new Set<unknown>()): boolean {
+    if (!node || typeof node !== 'object') {
+        return false
+    }
+    if (seen.has(node)) {
+        return false
+    }
+    seen.add(node)
+
+    if (Array.isArray(node)) {
+        return node.some((item) => nodeContainsGenerics(item, seen))
+    }
+
+    const record = node as Record<string, unknown>
+    if (Array.isArray(record.GenericParameters) && record.GenericParameters.length > 0) {
+        return true
+    }
+    if (Array.isArray(record.GenericArguments) && record.GenericArguments.length > 0) {
+        return true
+    }
+
+    for (const value of Object.values(record)) {
+        if (nodeContainsGenerics(value, seen)) {
+            return true
+        }
+    }
+    return false
+}
+
+export function assertNoGenerics (assignments: Assignment[], generatorName: string): void {
+    if (nodeContainsGenerics(assignments)) {
+        throw new Error(`Generic CDDL rules and references are not yet supported by ${generatorName}`)
+    }
 }

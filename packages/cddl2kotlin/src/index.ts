@@ -1,7 +1,9 @@
 import {
+    assertNoGenerics,
+    getRangeKeyRange,
     isCDDLArray, isGroup, isNamedGroupReference, isLiteralWithValue,
     isNativeTypeWithOperator, isUnNamedProperty, isPropertyReference,
-    isRange, isFloatRange, isVariable, pascalCase,
+    isRange, isRangeKeyProperty, isFloatRange, isVariable, pascalCase,
     type Assignment, type PropertyType, type PropertyReference,
     type Property, type Array as CDDLArray, type Group,
     type Variable, type Comment, type Tag, type NativeTypeWithOperator
@@ -21,6 +23,7 @@ const RECORD_KEY_TYPES = new Set([
 ])
 
 export function transform (assignments: Assignment[]): string {
+    assertNoGenerics(assignments, 'cddl2kotlin')
     const ctx: Context = {
         assignmentsByName: new Map(assignments.map((assignment) => [pascalCase(assignment.Name), assignment] as const)),
     }
@@ -90,6 +93,11 @@ function generateGroup (group: Group, ctx: Context): string {
     const comments = formatLeadingComments(group.Comments)
 
     if (hasChoices) {
+        if (containsRangeKeyInProperties(properties, ctx)) {
+            throw new Error(
+                `Unsupported mixed group "${group.Name}": Kotlin cannot combine choice groups with numeric range-keyed map entries`
+            )
+        }
         return comments + generateGroupChoiceUnion(name, properties, ctx)
     }
 
@@ -98,10 +106,17 @@ function generateGroup (group: Group, ctx: Context): string {
     /**
      * groups that only describe a record, e.g. `Extensible = (*text => any)`
      */
-    if (props.length === 1 && RECORD_KEY_TYPES.has(props[0].Name)) {
-        const propType = Array.isArray(props[0].Type) ? props[0].Type[0] : props[0].Type
-        const valueType = resolveType(propType, ctx)
-        return `${comments}typealias ${name} = Map<String, ${valueType === NULL_TYPE ? ANY_TYPE : valueType}>`
+    if (props.length === 1 && (RECORD_KEY_TYPES.has(props[0].Name) || isRangeKeyProperty(props[0]))) {
+        const valueType = resolveRecordValueType(props[0], ctx)
+        const rangeKey = getRangeKeyRange(props[0])
+        const keyType = rangeKey !== undefined ? (isFloatRange(rangeKey) ? 'Double' : 'Long') : 'String'
+        return `${comments}typealias ${name} = Map<${keyType}, ${valueType}>`
+    }
+
+    if (props.some(isRangeKeyProperty)) {
+        throw new Error(
+            `Unsupported mixed group "${group.Name}": Kotlin data classes cannot combine named properties with numeric range-keyed map entries`
+        )
     }
 
     const ownProps = props.filter((p) => !isUnNamedProperty(p) && !isExtensibleRecordProperty(p))
@@ -312,6 +327,11 @@ function collectMixinProperties (props: Property[], ctx: Context, seen = new Set
             }
             seen.add(referenced)
             const assignment = ctx.assignmentsByName.get(referenced)
+            if (assignment && assignmentContainsRangeKey(assignment, ctx)) {
+                throw new Error(
+                    `Unsupported mixin group "${assignment.Name}": Kotlin data classes cannot mix numeric range-keyed map entries into named properties`
+                )
+            }
             if (assignment && isGroup(assignment) && !assignment.Properties.some((p) => Array.isArray(p))) {
                 const groupProps = assignment.Properties as Property[]
                 collected.push(...collectMixinProperties(groupProps, ctx, seen))
@@ -327,8 +347,8 @@ function referencedGroupName (type: PropertyType): string | undefined {
     if (isNamedGroupReference(type)) {
         return pascalCase((type as unknown as PropertyReference).Value as string)
     }
-    if (isNativeTypeWithOperator(type) && isNamedGroupReference(type.Type)) {
-        return pascalCase((type.Type as unknown as PropertyReference).Value as string)
+    if (isNativeTypeWithOperator(type) && !Array.isArray(type.Type)) {
+        return referencedGroupName(type.Type as PropertyType)
     }
     return undefined
 }
@@ -347,10 +367,76 @@ function dedupeProperties (props: Property[]): Property[] {
 }
 
 function isExtensibleRecordProperty (prop: Property): boolean {
-    return !isUnNamedProperty(prop) &&
-        prop.Occurrence.m === Infinity &&
-        !prop.HasCut &&
+    if (isUnNamedProperty(prop)) {
+        return false
+    }
+    return prop.Occurrence.m === Infinity &&
+        (!prop.HasCut || typeof prop.KeyType === 'string') &&
         STRING_RECORD_KEY_TYPES.has(prop.Name)
+}
+
+function resolveRecordValueType (prop: Property, ctx: Context): string {
+    const types = Array.isArray(prop.Type) ? prop.Type : [prop.Type]
+    const combined = combineTypes(types.map((t) => resolveType(t, ctx)))
+    return combined === NULL_TYPE ? ANY_TYPE : combined
+}
+
+function containsRangeKeyInProperties (
+    properties: (Property | Property[])[],
+    ctx: Context,
+    seen = new Set<string>()
+): boolean {
+    for (const item of properties) {
+        const list = Array.isArray(item) ? item : [item]
+        for (const prop of list) {
+            if (isRangeKeyProperty(prop)) {
+                return true
+            }
+            if (isUnNamedProperty(prop)) {
+                const types = Array.isArray(prop.Type) ? prop.Type : [prop.Type]
+                for (const type of types) {
+                    const refName = referencedGroupName(type)
+                    if (refName && !seen.has(refName)) {
+                        seen.add(refName)
+                        const target = ctx.assignmentsByName.get(refName)
+                        if (target && assignmentContainsRangeKey(target, ctx, seen)) {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return false
+}
+
+function assignmentContainsRangeKey (
+    assignment: Assignment,
+    ctx: Context,
+    seen = new Set<string>()
+): boolean {
+    if (isGroup(assignment)) {
+        return containsRangeKeyInProperties(assignment.Properties, ctx, seen)
+    }
+    if (isVariable(assignment)) {
+        const types = Array.isArray(assignment.PropertyType) ? assignment.PropertyType : [assignment.PropertyType]
+        for (const t of types) {
+            const refName = referencedGroupName(t)
+            if (refName && !seen.has(refName)) {
+                seen.add(refName)
+                const target = ctx.assignmentsByName.get(refName)
+                if (target && assignmentContainsRangeKey(target, ctx, seen)) {
+                    return true
+                }
+            }
+            if (isGroup(t) && !isNamedGroupReference(t) && (t as unknown as Group).Properties) {
+                if (containsRangeKeyInProperties((t as unknown as Group).Properties, ctx, seen)) {
+                    return true
+                }
+            }
+        }
+    }
+    return false
 }
 
 // ---------------------------------------------------------------------------
@@ -392,6 +478,11 @@ function resolveType (t: PropertyType, ctx: Context): string {
             const props = group.Properties
 
             if (props.some((p) => Array.isArray(p))) {
+                if (containsRangeKeyInProperties(props, ctx)) {
+                    throw new Error(
+                        'Unsupported inline mixed map: Kotlin cannot combine choice groups with numeric range-keyed map entries'
+                    )
+                }
                 return ANY_TYPE
             }
 
@@ -406,9 +497,18 @@ function resolveType (t: PropertyType, ctx: Context): string {
                 return ANY_TYPE
             }
 
-            if (props.length === 1 && RECORD_KEY_TYPES.has((props[0] as Property).Name)) {
-                const valType = resolveType(((props[0] as Property).Type as PropertyType[])[0], ctx)
-                return `Map<String, ${valType === NULL_TYPE ? ANY_TYPE : valType}>`
+            if (props.length === 1 && (RECORD_KEY_TYPES.has((props[0] as Property).Name) || isRangeKeyProperty(props[0] as Property))) {
+                const recordProp = props[0] as Property
+                const valType = resolveRecordValueType(recordProp, ctx)
+                const rangeKey = getRangeKeyRange(recordProp)
+                const keyType = rangeKey !== undefined ? (isFloatRange(rangeKey) ? 'Double' : 'Long') : 'String'
+                return `Map<${keyType}, ${valType}>`
+            }
+
+            if ((props as Property[]).some(isRangeKeyProperty)) {
+                throw new Error(
+                    'Unsupported inline mixed map: Kotlin cannot combine named properties with numeric range-keyed map entries'
+                )
             }
 
             return `Map<String, ${ANY_TYPE}>`
@@ -418,6 +518,9 @@ function resolveType (t: PropertyType, ctx: Context): string {
     }
 
     if (isLiteralWithValue(t)) {
+        if (t.IsBytes) {
+            return 'ByteArray'
+        }
         if (typeof t.Value === 'string') {
             return 'String'
         }
@@ -449,8 +552,13 @@ function resolveType (t: PropertyType, ctx: Context): string {
         return isFloatRange((t as PropertyReference).Value) ? 'Double' : 'Long'
     }
 
-    if (isNativeTypeWithOperator(t) && isNamedGroupReference(t.Type)) {
-        return pascalCase((t.Type as unknown as PropertyReference).Value as string)
+    if (isNativeTypeWithOperator(t)) {
+        if (Array.isArray(t.Type) && t.Type.length > 0) {
+            return combineTypes(t.Type.map((item) => resolveType(item, ctx)))
+        }
+        if (!Array.isArray(t.Type)) {
+            return resolveType(t.Type as PropertyType, ctx)
+        }
     }
 
     if (isPropertyReference(t)) {

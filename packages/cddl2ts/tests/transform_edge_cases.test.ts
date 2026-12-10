@@ -391,4 +391,209 @@ describe('transform edge cases', () => {
             { Type: 'mystery' } as any
         ])).toThrow('Unknown assignment type')
     })
+
+    it('should emit generic declarations and references for generic rules', () => {
+        const output = transform([
+            {
+                ...array('pair', [
+                    unnamedProperty(groupRef('t')),
+                    unnamedProperty(groupRef('t'))
+                ]),
+                GenericParameters: ['t']
+            },
+            variable('n', {
+                Type: 'group',
+                Value: 'pair',
+                Unwrapped: false,
+                GenericArguments: ['int']
+            }),
+            {
+                ...group('entry', [
+                    property('key', groupRef('k')),
+                    property('value', groupRef('v'))
+                ]),
+                GenericParameters: ['k', 'v']
+            },
+            variable('str-int-entry', {
+                Type: 'group',
+                Value: 'entry',
+                Unwrapped: false,
+                GenericArguments: ['tstr', 'int']
+            }),
+            {
+                ...variable('maybe', [groupRef('t'), 'nil']),
+                GenericParameters: ['t']
+            },
+            variable('maybe-num', {
+                Type: 'group',
+                Value: 'maybe',
+                Unwrapped: false,
+                GenericArguments: [['int', 'tstr']]
+            })
+        ])
+
+        expect(output).toContain('export type Pair<T> = [T, T];')
+        expect(output).toContain('export type N = Pair<number>;')
+        expect(output).toContain('export interface Entry<K, V> {')
+        expect(output).toContain('export type StrIntEntry = Entry<string, number>;')
+        expect(output).toContain('export type Maybe<T> = T | null;')
+        expect(output).toContain('export type MaybeNum = Maybe<number | string>;')
+    })
+
+    it('should emit numeric Record and index signatures for range keys instead of named fields', () => {
+        const rangeKey = {
+            Type: 'range',
+            Value: {
+                Min: { Type: 'literal', Value: 3, Unwrapped: false },
+                Max: { Type: 'literal', Value: 255, Unwrapped: false },
+                Inclusive: true
+            },
+            Unwrapped: false
+        }
+        const output = transform([
+            group('ports', [
+                property('3..255', ['int'], {
+                    Occurrence: { n: 0, m: Infinity },
+                    KeyType: rangeKey as any
+                })
+            ]),
+            group('mixed-map', [
+                property('name', 'tstr'),
+                property('3..255', ['int'], {
+                    Occurrence: { n: 0, m: Infinity },
+                    KeyType: rangeKey as any
+                })
+            ])
+        ])
+
+        expect(output).toContain('export type Ports = Record<number, number>;')
+        expect(output).not.toContain('3..255')
+        expect(output).toContain('export interface MixedMap {')
+        expect(output).toContain('[key: number]: number | undefined;')
+
+        const cutArrowOutput = transform([
+            group('cut-arrow-map', [
+                property('tstr', ['int', 'tstr'], { HasCut: true, KeyType: 'tstr' as any })
+            ]),
+            group('colon-field', [
+                property('text', ['int', 'tstr'], { HasCut: true })
+            ])
+        ])
+        expect(cutArrowOutput).toContain('export type CutArrowMap = Record<string, number | string>;')
+        expect(cutArrowOutput).toContain('export interface ColonField {')
+
+        const mixedCutArrowOutput = transform([
+            group('mixed-cut-arrow', [
+                property('name', 'tstr', { HasCut: true }),
+                property('tstr', ['int'], { HasCut: true, KeyType: 'tstr' as any, Occurrence: { n: 0, m: Infinity } })
+            ]),
+            group('mixed-numeric-key', [
+                property('0', 'tstr', { HasCut: true }),
+                property('3..255', ['int'], { Occurrence: { n: 0, m: Infinity }, KeyType: rangeKey as any })
+            ]),
+            group('mixed-uint-key', [
+                property('name', 'tstr', { HasCut: true }),
+                property('uint', ['int'], { Occurrence: { n: 0, m: Infinity } })
+            ])
+        ])
+        expect(mixedCutArrowOutput).toContain('export interface MixedCutArrow {')
+        expect(mixedCutArrowOutput).toContain('[key: string]: number | string | undefined;')
+        expect(mixedCutArrowOutput).toContain('export interface MixedNumericKey {')
+        expect(mixedCutArrowOutput).toContain('[key: number]: number | string | undefined;')
+        expect(mixedCutArrowOutput).toContain('export interface MixedUintKey {')
+        expect(mixedCutArrowOutput).toMatch(/interface MixedUintKey \{[\s\S]*\[key: number\]: number \| undefined;/)
+    })
+
+    it('should preserve Occurrence counts in generic arrays and reject unsupported tuple layouts', () => {
+        const output = transform([
+            {
+                ...array('packet', [
+                    unnamedProperty(groupRef('t')),
+                    unnamedProperty(groupRef('t'), { Occurrence: { n: 0, m: Infinity } })
+                ]),
+                GenericParameters: ['t']
+            },
+            {
+                ...array('maybe-pair', [
+                    unnamedProperty(groupRef('t')),
+                    unnamedProperty(groupRef('t'), { Occurrence: { n: 0, m: 1 } })
+                ]),
+                GenericParameters: ['t']
+            },
+            {
+                ...array('list-of', [
+                    unnamedProperty(groupRef('t'), { Occurrence: { n: 0, m: Infinity } })
+                ]),
+                GenericParameters: ['t']
+            },
+            {
+                ...array('non-empty', [
+                    unnamedProperty(groupRef('t'), { Occurrence: { n: 1, m: Infinity } })
+                ]),
+                GenericParameters: ['t']
+            }
+        ])
+
+        expect(output).toContain('export type Packet<T> = [T, ...T[]];')
+        expect(output).toContain('export type MaybePair<T> = [T, T?];')
+        expect(output).toContain('export type ListOf<T> = T[];')
+        expect(output).toContain('export type NonEmpty<T> = [T, ...T[]];')
+
+        const unionTupleOutput = transform([
+            {
+                ...array('leading-rest', [
+                    unnamedProperty(groupRef('t'), { Occurrence: { n: 0, m: Infinity } }),
+                    unnamedProperty(groupRef('t'))
+                ]),
+                GenericParameters: ['t']
+            },
+            {
+                ...array('union-opt', [
+                    unnamedProperty(groupRef('t')),
+                    unnamedProperty([groupRef('t'), groupRef('u')], { Occurrence: { n: 0, m: 1 } })
+                ]),
+                GenericParameters: ['t', 'u']
+            },
+            {
+                ...array('union-rest', [
+                    unnamedProperty(groupRef('t')),
+                    unnamedProperty([groupRef('t'), groupRef('u')], { Occurrence: { n: 0, m: Infinity } })
+                ]),
+                GenericParameters: ['t', 'u']
+            }
+        ])
+        expect(unionTupleOutput).toContain('export type LeadingRest<T> = [...T[], T];')
+        expect(unionTupleOutput).toContain('export type UnionOpt<T, U> = [T, (T | U)?];')
+        expect(unionTupleOutput).toContain('export type UnionRest<T, U> = [T, ...(T | U)[]];')
+
+        expect(() => transform([
+            {
+                ...array('opt-after-rest', [
+                    unnamedProperty(groupRef('t'), { Occurrence: { n: 0, m: Infinity } }),
+                    unnamedProperty(groupRef('t'), { Occurrence: { n: 0, m: 1 } })
+                ]),
+                GenericParameters: ['t']
+            }
+        ])).toThrow('TypeScript tuples cannot place an optional element after an unbounded repetition')
+
+        expect(() => transform([
+            {
+                ...array('double-rest', [
+                    unnamedProperty(groupRef('t'), { Occurrence: { n: 0, m: Infinity } }),
+                    unnamedProperty(groupRef('t'), { Occurrence: { n: 0, m: Infinity } })
+                ]),
+                GenericParameters: ['t']
+            }
+        ])).toThrow('TypeScript tuples cannot express multiple unbounded repetitions')
+
+        expect(() => transform([
+            {
+                ...array('opt-before-req', [
+                    unnamedProperty(groupRef('t'), { Occurrence: { n: 0, m: 1 } }),
+                    unnamedProperty(groupRef('t'))
+                ]),
+                GenericParameters: ['t']
+            }
+        ])).toThrow('TypeScript tuples cannot place a required element after an optional element')
+    })
 })
