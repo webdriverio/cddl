@@ -90,6 +90,7 @@ describe('validate java transformation', () => {
                     '  -1: text,',
                     '  1.5: text,',
                     '  Key0: text,',
+                    '  "café": bool,',
                     '  entries: text,',
                     '  * 0.0..1.0 => bool,',
                     '  * 2..5 => bool',
@@ -121,6 +122,9 @@ describe('validate java transformation', () => {
             expect(paramsJava).toContain('toReturn.put(-1L, this.keyNeg1);')
             expect(paramsJava).toContain('toReturn.put(1.5d, this.key1_5);')
             expect(paramsJava).toContain('toReturn.put("Key0", this.Key0);')
+            expect(paramsJava).toContain('private final Boolean café;')
+            expect(paramsJava).toContain('public Boolean getCafé()')
+            expect(paramsJava).toContain('toReturn.put("café", this.café);')
 
             const resultJava = await fs.readFile(path.join(outDir, 'Example', 'NumericResult.java'), 'utf-8')
             expect(resultJava).toContain('public NumericResult(Boolean key0, Map<Long, Boolean> entries)')

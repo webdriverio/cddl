@@ -474,7 +474,7 @@ public class ${propClassName}${implementsExtension ? ` implements ${implementsEx
     return javaPropFiles
 }
 
-const JAVA_IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/
+const JAVA_IDENTIFIER_RE = /^[\p{L}\p{Nl}\p{Sc}\p{Pc}][\p{L}\p{Nl}\p{Sc}\p{Pc}\p{Nd}\p{Mn}\p{Mc}\p{Cf}]*$/u
 
 function toGetterSuffix (fieldName: string): string {
     const propName = parsePropertyName(fieldName)
