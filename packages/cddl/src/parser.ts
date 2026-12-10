@@ -478,7 +478,11 @@ export default class Parser {
                     (this.curToken.Type === Tokens.ASSIGN && this.peekToken.Type === Tokens.GT)
                 ) {
                     propertyName = this.formatMemberKey(memberType, rawKeyLiteral)
-                    if (typeof memberType === 'object' && 'Type' in memberType && memberType.Type === 'range') {
+                    if (
+                        typeof memberType === 'object' &&
+                        'Type' in memberType &&
+                        (memberType.Type === 'range' || memberType.Type === 'literal')
+                    ) {
                         propertyKeyType = memberType
                     }
                 } else {

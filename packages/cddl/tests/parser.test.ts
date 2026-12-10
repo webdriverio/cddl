@@ -366,11 +366,11 @@ describe('parser', () => {
 
         const [group] = p.parse() as Group[]
         expect(group.Properties).toEqual([
-            { HasCut: true, Occurrence: { n: 1, m: 1 }, Name: '0', Type: ['int'], Comments: [] },
-            { HasCut: true, Occurrence: { n: 0, m: 1 }, Name: '-1', Type: ['tstr'], Comments: [] },
-            { HasCut: true, Occurrence: { n: 1, m: 1 }, Name: "h'0102'", Type: ['bstr'], Comments: [] },
-            { HasCut: false, Occurrence: { n: 1, m: 1 }, Name: '2', Type: ['uint'], Comments: [] },
-            { HasCut: true, Occurrence: { n: 1, m: 1 }, Name: '3', Type: ['bool'], Comments: [] }
+            { HasCut: true, Occurrence: { n: 1, m: 1 }, Name: '0', KeyType: { Type: 'literal', Value: 0, Unwrapped: false }, Type: ['int'], Comments: [] },
+            { HasCut: true, Occurrence: { n: 0, m: 1 }, Name: '-1', KeyType: { Type: 'literal', Value: -1, Unwrapped: false }, Type: ['tstr'], Comments: [] },
+            { HasCut: true, Occurrence: { n: 1, m: 1 }, Name: "h'0102'", KeyType: { Type: 'literal', Value: "h'0102'", IsBytes: true, Unwrapped: false }, Type: ['bstr'], Comments: [] },
+            { HasCut: false, Occurrence: { n: 1, m: 1 }, Name: '2', KeyType: { Type: 'literal', Value: 2, Unwrapped: false }, Type: ['uint'], Comments: [] },
+            { HasCut: true, Occurrence: { n: 1, m: 1 }, Name: '3', KeyType: { Type: 'literal', Value: 3, Unwrapped: false }, Type: ['bool'], Comments: [] }
         ])
 
         vi.restoreAllMocks()

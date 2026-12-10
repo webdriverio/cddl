@@ -3,7 +3,7 @@ import path from 'node:path'
 import util from 'node:util'
 
 import camelcase from 'camelcase'
-import { Array as CDDLArray, assertNoGenerics, getRangeKeyRange, isRangeKeyProperty, parse as parseCDDL, isFloatRange, type PropertyReference, type Property, type Group, type Variable, type Assignment, type PropertyType } from 'cddl'
+import { Array as CDDLArray, assertNoGenerics, getRangeKeyRange, isLiteralWithValue, isRangeKeyProperty, parse as parseCDDL, isFloatRange, type PropertyReference, type Property, type Group, type Variable, type Assignment, type PropertyType } from 'cddl'
 
 import { pascalCase, writeFile } from './utils.js'
 import { CDDL_PARSE_ERROR_MESSAGE } from './constants.js'
@@ -223,8 +223,9 @@ async function createPropertyClasses (assignments: Assignment[]) {
             const propClassName = prop[0].toUpperCase() + prop.slice(1)
             const mapKey: MapKey = [scopeCamelCase, propClassName]
 
-            const props = new Map<string, { type: string, isLiteral: boolean }>()
+            const props = new Map<string, { type: string, isLiteral: boolean, mapKeyExpr: string, isNonStringKey: boolean }>()
             const pendingRangeTypes: string[] = []
+            const { usedFieldNames, usedGetterNames } = collectReservedJavaNames(assignment.Properties)
             for (const property of assignment.Properties) {
                 if (Array.isArray(property) || !property.Name) {
                     continue
@@ -309,23 +310,14 @@ async function createPropertyClasses (assignments: Assignment[]) {
                     pendingRangeTypes.push(`Map<${keyType}, ${finalType}>`)
                     continue
                 }
-                props.set(parsePropertyName(property.Name), { type: finalType, isLiteral })
+                const resolved = resolveJavaMemberProperty(property, usedFieldNames, usedGetterNames, assignment.Name)
+                props.set(resolved.fieldName, { type: finalType, isLiteral, mapKeyExpr: resolved.mapKeyExpr, isNonStringKey: resolved.isNonStringKey })
             }
 
-            const rangeProps: Array<[string, string]> = []
-            const usedFieldNames = new Set(props.keys())
-            for (const rangeMapType of pendingRangeTypes) {
-                let candidate = 'entries'
-                if (usedFieldNames.has(candidate)) {
-                    candidate = 'rangeEntries'
-                    let idx = 2
-                    while (usedFieldNames.has(candidate)) {
-                        candidate = `rangeEntries${idx++}`
-                    }
-                }
-                usedFieldNames.add(candidate)
-                rangeProps.push([candidate, rangeMapType])
-            }
+            const rangeProps: Array<[string, string]> = pendingRangeTypes.map((rangeMapType) => [
+                allocateRangeFieldName(usedFieldNames, usedGetterNames),
+                rangeMapType
+            ])
 
             if (props.size > 0 || rangeProps.length > 0) {
                 let code = ''
@@ -396,10 +388,11 @@ public class ${propClassName}${implementsExtension ? ` implements ${implementsEx
                 }
 
                 // Add asMap method for command parameters
-                const mapKeyType = rangeProps.length > 0 ? 'Object' : 'String'
+                const hasNonStringKey = Array.from(props.values()).some(({ isNonStringKey }) => isNonStringKey)
+                const mapKeyType = (rangeProps.length > 0 || hasNonStringKey) ? 'Object' : 'String'
                 const mapStatements = [
-                    ...Array.from(props.entries()).map(([prop]: [string, { type: string, isLiteral: boolean }]) =>
-                        `toReturn.put("${parsePropertyName(prop)}", this.${prop});`
+                    ...Array.from(props.entries()).map(([prop, { mapKeyExpr }]) =>
+                        `toReturn.put(${mapKeyExpr}, this.${prop});`
                     ),
                     ...rangeProps.map(([fieldName]) =>
                         `if (this.${fieldName} != null) {\n            toReturn.putAll(this.${fieldName});\n        }`
@@ -479,6 +472,88 @@ public class ${propClassName}${implementsExtension ? ` implements ${implementsEx
     }
 
     return javaPropFiles
+}
+
+const JAVA_IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/
+
+function toGetterSuffix (fieldName: string): string {
+    const propName = parsePropertyName(fieldName)
+    return propName[0].toUpperCase() + propName.slice(1)
+}
+
+function collectReservedJavaNames (properties: (Property | Property[])[]): {
+    usedFieldNames: Set<string>
+    usedGetterNames: Set<string>
+} {
+    const usedFieldNames = new Set<string>()
+    const usedGetterNames = new Set<string>()
+    for (const p of properties) {
+        if (!Array.isArray(p) && Boolean(p.Name) && !isRangeKeyProperty(p) && !isLiteralWithValue(p.KeyType)) {
+            const fName = parsePropertyName(p.Name)
+            usedFieldNames.add(fName)
+            usedGetterNames.add(toGetterSuffix(fName))
+        }
+    }
+    return { usedFieldNames, usedGetterNames }
+}
+
+function allocateRangeFieldName (usedFieldNames: Set<string>, usedGetterNames: Set<string>): string {
+    let candidate = 'entries'
+    if (usedFieldNames.has(candidate) || usedGetterNames.has(toGetterSuffix(candidate))) {
+        candidate = 'rangeEntries'
+        let idx = 2
+        while (usedFieldNames.has(candidate) || usedGetterNames.has(toGetterSuffix(candidate))) {
+            candidate = `rangeEntries${idx++}`
+        }
+    }
+    usedFieldNames.add(candidate)
+    usedGetterNames.add(toGetterSuffix(candidate))
+    return candidate
+}
+
+function resolveJavaMemberProperty (
+    property: Property,
+    usedFieldNames: Set<string>,
+    usedGetterNames: Set<string>,
+    assignmentName: string
+): { fieldName: string, mapKeyExpr: string, isNonStringKey: boolean } {
+    if (isLiteralWithValue(property.KeyType)) {
+        if (property.KeyType.IsBytes) {
+            throw new Error(`Unsupported byte-string key "${property.Name}" in "${assignmentName}": Java cannot safely use byte[] as a Map key`)
+        }
+        if (typeof property.KeyType.Value === 'number') {
+            const val = property.KeyType.Value
+            if (!Number.isFinite(val)) {
+                throw new Error(`Unsupported non-finite numeric key "${property.Name}" in "${assignmentName}"`)
+            }
+            const isFloat = Boolean((property.KeyType as { IsFloat?: boolean }).IsFloat) || !Number.isInteger(val)
+            if (!isFloat && !Number.isSafeInteger(val)) {
+                throw new Error(`Unsupported out-of-range integer key "${property.Name}" in "${assignmentName}": exceeds JS safe integer precision`)
+            }
+            const isNegative = val < 0 || Object.is(val, -0)
+            const absStr = String(Math.abs(val)).replace(/[^0-9A-Za-z]/g, '_')
+            const baseName = isNegative ? `keyNeg${absStr}` : `key${absStr}`
+            let candidate = baseName
+            let idx = 2
+            while (usedFieldNames.has(candidate) || usedGetterNames.has(toGetterSuffix(candidate))) {
+                candidate = `${baseName}_${idx++}`
+            }
+            usedFieldNames.add(candidate)
+            usedGetterNames.add(toGetterSuffix(candidate))
+            const mapKeyExpr = isFloat
+                ? (Object.is(val, -0) ? '-0.0d' : `${val}d`)
+                : `${val}L`
+            return { fieldName: candidate, mapKeyExpr, isNonStringKey: true }
+        }
+    }
+
+    const fieldName = parsePropertyName(property.Name)
+    if (!JAVA_IDENTIFIER_RE.test(fieldName)) {
+        throw new Error(`Unsupported property key "${property.Name}" in "${assignmentName}": not a valid Java identifier`)
+    }
+    usedFieldNames.add(fieldName)
+    usedGetterNames.add(toGetterSuffix(fieldName))
+    return { fieldName, mapKeyExpr: JSON.stringify(property.Name), isNonStringKey: false }
 }
 
 function parsePropertyName (name: string): string {
@@ -687,6 +762,7 @@ async function createResultClasses (assignments: Assignment[]) {
 
         if ('Properties' in assignment && assignment.Properties) {
             const pendingResultRangeTypes: string[] = []
+            const { usedFieldNames: usedResultFields, usedGetterNames: usedResultGetters } = collectReservedJavaNames(assignment.Properties as Property[])
             for (const property of assignment.Properties as Property[]) {
                 const { type, isLiteral } = parseType(property.Type)
                 if (isRangeKeyProperty(property)) {
@@ -694,18 +770,11 @@ async function createResultClasses (assignments: Assignment[]) {
                     pendingResultRangeTypes.push(`Map<${keyType}, ${type}>`)
                     continue
                 }
-                props.set(parsePropertyName(property.Name), { type, isLiteral })
+                const resolved = resolveJavaMemberProperty(property, usedResultFields, usedResultGetters, assignment.Name)
+                props.set(resolved.fieldName, { type, isLiteral })
             }
             for (const rangeMapType of pendingResultRangeTypes) {
-                let candidate = 'entries'
-                if (props.has(candidate)) {
-                    candidate = 'rangeEntries'
-                    let idx = 2
-                    while (props.has(candidate)) {
-                        candidate = `rangeEntries${idx++}`
-                    }
-                }
-                props.set(candidate, { type: rangeMapType, isLiteral: false })
+                props.set(allocateRangeFieldName(usedResultFields, usedResultGetters), { type: rangeMapType, isLiteral: false })
             }
         }
 
