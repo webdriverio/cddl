@@ -40,7 +40,8 @@ jobs:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
           wait-interval: 30 # seconds
           running-workflow-name: dependencies # wait for all checks except this one
-          allowed-conclusions: success # all other checks must pass, being skipped or cancelled is not sufficient
+          # CodeQL reports neutral when a PR changes no analyzable code (npm updates); skipped or cancelled is not sufficient
+          allowed-conclusions: success,neutral
 
       - name: Auto-merge dependabot PRs
         # npm minor and patch only; update-type is the highest update of a group, and empty when unknown
