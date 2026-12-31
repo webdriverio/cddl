@@ -7,6 +7,14 @@ updates:
     time: "11:00"
   open-pull-requests-limit: 10
   versioning-strategy: increase-if-necessary
+  # vitest pins @vitest/mocker exactly and @vitest/coverage-v8 pins vitest exactly, so they must move in one PR.
+  # A group applies to version updates only, so security updates need their own group.
+  groups:
+    vitest:
+      patterns: ["vitest", "@vitest/*"]
+    vitest-security:
+      applies-to: security-updates
+      patterns: ["vitest", "@vitest/*"]
 - package-ecosystem: github-actions
   directory: "/"
   schedule:

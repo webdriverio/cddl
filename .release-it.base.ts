@@ -2,8 +2,6 @@ import type { Config } from 'release-it';
 
 const baseConfig = (name: string): Config => ({
   plugins: {
-    // Declared before release-it-pnpm so its scoped bump wins over release-it-pnpm's own,
-    // repo-wide (unscoped) recommended-bump check.
     "@release-it/conventional-changelog": {
       infile: false,
       // This mimics changelogithub categories/emojis
@@ -36,14 +34,11 @@ const baseConfig = (name: string): Config => ({
       commitsOpts: {
         path: [".", "../../tsconfig.json"]
       }
-    },
-    "release-it-pnpm": {
-      // Disable the release step here to skip changelogithub and use `conventional-changelog` instead.
-      disableRelease: true,
-      // Publish only the current package; the plugin defaults to recursive workspace publishing.
-      publishCommand: 'pnpm publish --access public --no-git-checks --tag $tag',
     }
   },
+  // The release workflows use release-it only for the release notes (--changelog); npm publish is a
+  // separate step, so the npm plugin (which checks for an npm login) is off.
+  npm: false,
   git: {
     requireCleanWorkingDir: false,
     addUntrackedFiles: true,
