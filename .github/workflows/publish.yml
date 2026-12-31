@@ -64,30 +64,10 @@ jobs:
           echo "releaseFirst=$releaseFirst" >> "$GITHUB_OUTPUT"
           echo "dependents=$dependents_json" >> "$GITHUB_OUTPUT"
 
-  # Before the approval, so a broken commit fails without asking anyone.
-  test:
-    needs: select
-    if: ${{ needs.select.outputs.releaseFirst == 'true' || needs.select.outputs.dependents != '[]' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24.x
-          # the runner cache can hold a 24.x below the engines floor
-          check-latest: true
-          cache: 'pnpm'
-      - name: Install Dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Validates compiling, typechecks, unit tests and CLI tests
-        run: pnpm run checks:all
-
   # One approval for all the packages of this run. Required reviewers: project-publishers.
   approve:
-    needs: [select, test]
+    # The tests already passed on the version PR (unit (24.x) is required), so none run here.
+    needs: select
     if: ${{ needs.select.outputs.releaseFirst == 'true' || needs.select.outputs.dependents != '[]' }}
     runs-on: ubuntu-latest
     environment: release
