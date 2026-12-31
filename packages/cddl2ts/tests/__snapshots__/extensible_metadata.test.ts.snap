@@ -1,7 +1,8 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`extensible metadata > should render extensible metadata as an interface with an index signature 1`] = `
-"export type MetadataScalar = null | boolean | number | number | string;
+"// compiled with https://www.npmjs.com/package/cddl2ts v0.0.0
+export type MetadataScalar = null | boolean | number | number | string;
 
 export interface MessageMetadata {
   provider?: string;

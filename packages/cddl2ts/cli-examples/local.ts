@@ -1,3 +1,4 @@
+// compiled with https://www.npmjs.com/package/cddl2ts v0.13.0
 export type Message = CommandResponse | ErrorResponse | Event;
 
 export type CommandResponse = Extensible & {
