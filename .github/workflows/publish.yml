@@ -35,14 +35,18 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
       - id: set
-        # A version with no tag is not released yet; a normal PR that touches package.json selects nothing.
+        # Only the commit that changed the version releases it: a later push that touches package.json
+        # (a Dependabot merge) must not start a second run that publishes and tags a different commit.
         run: |
           first=${PACKAGES%% *}
           releaseFirst=false
           dependents=()
           for name in $PACKAGES; do
             version=$(node -p "require('./packages/$name/package.json').version")
-            if git rev-parse -q --verify "refs/tags/$name-v$version" >/dev/null; then
+            before=$(git show "HEAD^:packages/$name/package.json" 2>/dev/null | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).version" 2>/dev/null || true)
+            if [ "$version" = "$before" ]; then
+              echo "$name $version: version not changed by this commit, skipping"
+            elif git rev-parse -q --verify "refs/tags/$name-v$version" >/dev/null; then
               echo "$name $version: already tagged, skipping"
             elif [ "$name" = "$first" ]; then
               echo "$name $version: no tag, releasing"

@@ -77,6 +77,16 @@ jobs:
             echo "::error::A version PR is already open: $open. Merge or close it first."
             exit 1
           fi
+      - name: Stop if a merged version is not released
+        # NPM Publish may still wait for approval, or its approval was rejected: bumping again would skip that version.
+        run: |
+          for name in $PACKAGES; do
+            version=$(node -p "require('./packages/$name/package.json').version")
+            if ! git rev-parse -q --verify "refs/tags/$name-v$version" >/dev/null; then
+              echo "::error::$name $version is on main but has no $name-v$version tag. Approve or re-run its NPM Publish run first."
+              exit 1
+            fi
+          done
       - name: Select Packages
         id: select
         env:
