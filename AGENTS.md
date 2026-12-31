@@ -80,7 +80,9 @@ token or GitHub App is needed:
 
 1. "Prepare Release"
    ([.github/workflows/prepare-release.yml](.github/workflows/prepare-release.yml)),
-   started by hand, bumps `packages/<pkg>/package.json` and opens a version PR
+   started by hand from `main`, waits for one approval of the `release`
+   environment (`project-publishers`; you can approve your own run), then
+   bumps `packages/<pkg>/package.json` and opens or refreshes the version PR
    (body from [.github/release-pr-body.md](.github/release-pr-body.md)). A PR
    that `GITHUB_TOKEN` opens starts no workflow, so it starts `test.yml` itself
    with `workflow_dispatch`. `package: all` selects only packages changed since

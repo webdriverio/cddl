@@ -44,6 +44,8 @@ env:
 jobs:
   prepare:
     runs-on: ubuntu-latest
+    # Waits for a project-publishers approval (self-review allowed); its branch rule allows only main.
+    environment: release
     permissions:
       contents: write # push the release branch (main itself requires a PR)
       pull-requests: write # open the version PR
