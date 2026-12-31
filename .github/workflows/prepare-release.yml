@@ -44,6 +44,8 @@ env:
 jobs:
   prepare:
     runs-on: ubuntu-latest
+    # Waits for a project-publishers approval (self-review allowed); its branch rule allows only main.
+    environment: release
     permissions:
       contents: write # push the release branch (main itself requires a PR)
       pull-requests: write # open the version PR
@@ -55,6 +57,8 @@ jobs:
           ref: 'main'
           fetch-depth: 0
           fetch-tags: true
+          # Only the push gets the token, so install and release-it code cannot read it from .git/config.
+          persist-credentials: false
       - name: Setup PNPM
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Setup Node Version
@@ -66,17 +70,28 @@ jobs:
           cache: 'pnpm'
       - name: Install Dependencies
         run: pnpm install --frozen-lockfile
-      - name: Stop if a version PR is open
+      - name: Pick the version branch
+        id: branch
         env:
           GH_TOKEN: ${{ github.token }}
-        # Two open version PRs would bump from the same base and publish the same versions twice.
+          NEW_BRANCH: release/${{ github.run_number }}
+        # An open version PR is refreshed, not duplicated: a run after new merges on main bumps from the
+        # current main again and updates the versions and the notes of that PR. Only a PR that this
+        # workflow opened: the force push must not replace a person's or a fork's release/* branch.
         run: |
-          open=$(gh pr list --state open --limit 100 --json number,headRefName \
-            --jq '[.[] | select(.headRefName | startswith("release/")) | "#\(.number)"] | join(" ")')
-          if [ -n "$open" ]; then
-            echo "::error::A version PR is already open: $open. Merge or close it first."
-            exit 1
-          fi
+          open=$(gh pr list --state open --base main --limit 100 --json headRefName,isCrossRepository,author \
+            --jq '[.[] | select((.headRefName | test("^release/[0-9]+$")) and (.isCrossRepository | not)
+              and .author.login == "app/github-actions") | .headRefName] | .[]')
+          count=$(printf '%s' "$open" | grep -c . || true)
+          case $count in
+            0) name=$NEW_BRANCH ;;
+            1) name=$open; echo "Refreshing the open version PR of $name" ;;
+            *)
+              echo "::error::More than one version PR is open: $(echo "$open" | tr '\n' ' '). Close all but one."
+              exit 1
+              ;;
+          esac
+          echo "name=$name" >> "$GITHUB_OUTPUT"
       - name: Stop if a merged version is not released
         # NPM Publish may still wait for approval, or its approval was rejected: bumping again would skip that version.
         # A package with no tag at all was never released, so its first release can be prepared.
@@ -166,7 +181,7 @@ jobs:
           TAGS: ${{ steps.bump.outputs.tags }}
           RELEASE_TYPE: ${{ inputs.releaseType }}
           PUBLISH_URL: ${{ github.server_url }}/${{ github.repository }}/actions/workflows/publish.yml
-          BRANCH: release/${{ github.run_number }}
+          BRANCH: ${{ steps.branch.outputs.name }}
         # The commit is under the person who started this run; after the squash merge it stays the author.
         run: |
           git config user.name "$ACTOR"
@@ -174,7 +189,10 @@ jobs:
           git switch -c "$BRANCH"
           git add packages/*/package.json
           git commit -m "$TITLE"
-          git push origin "$BRANCH"
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          # --force: the version branch holds only the version commit, bumped again from the current main.
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push --force origin "$BRANCH"
           node -e '
             const fs = require("node:fs")
             const e = process.env
@@ -184,5 +202,9 @@ jobs:
             for (const [key, value] of Object.entries(values)) body = body.replaceAll(`{{${key}}}`, () => value)
             fs.writeFileSync(e.RUNNER_TEMP + "/body.md", body)
           '
-          gh pr create --base main --head "$BRANCH" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+          if [ "$(gh pr view "$BRANCH" --json state --jq .state 2>/dev/null)" = "OPEN" ]; then
+            gh pr edit "$BRANCH" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh pr create --base main --head "$BRANCH" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+          fi
           gh workflow run test.yml --ref "$BRANCH"
