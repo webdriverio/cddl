@@ -75,16 +75,33 @@ There is no lint step configured in this repo.
 
 ## Releases
 
-Manual, via the "NPM Publish" GitHub Action
-([.github/workflows/publish.yml](.github/workflows/publish.yml)) — never
-automatic on merge. `cddl` always releases first, in its own job, since every
-`cddl2*` package depends on it via `workspace:*`; the rest release afterward
-as a sequential matrix (and are skipped entirely if `cddl`'s release job
-fails). Selecting `package: all` auto-detects and releases only packages
-changed since their last release tag (a shared-`tsconfig.json`-only change
-still counts, since `.release-it.base.ts` scopes every package's changelog to
-include it); picking one package explicitly always releases it regardless of
-whether it changed.
+Two GitHub Actions, and no step pushes to `main` without a PR, so no bot
+token or GitHub App is needed:
+
+1. "Prepare Release"
+   ([.github/workflows/prepare-release.yml](.github/workflows/prepare-release.yml)),
+   started by hand, bumps `packages/<pkg>/package.json` and opens a version PR
+   (body from [.github/release-pr-body.md](.github/release-pr-body.md)). A PR
+   that `GITHUB_TOKEN` opens starts no workflow, so it starts `test.yml` itself
+   with `workflow_dispatch`. `package: all` selects only packages changed since
+   their last release tag (a shared-`tsconfig.json`-only change still counts,
+   since `.release-it.base.ts` scopes every package's changelog to include it);
+   picking one package always selects it.
+2. "NPM Publish" ([.github/workflows/publish.yml](.github/workflows/publish.yml))
+   starts on the merge, on that exact commit, and releases each package whose
+   version this commit changed and that has no `<pkg>-v<version>` tag yet. It
+   waits for one approval of the `release` environment (`project-publishers`),
+   then publishes with npm trusted publishing, tags and creates the GitHub
+   release. The publish jobs use the `npm` environment (only `main`, no
+   reviewers). Keep the file name and the environment: the npm trusted
+   publisher of each package is bound to `publish.yml` and `npm`. `cddl` always releases first, in its
+   own job, since every `cddl2*` package depends on it via `workspace:*`; the
+   rest release afterward as a sequential matrix (and are skipped entirely if
+   `cddl`'s release job fails).
+
+Each publish step skips itself when it is already done, so "Re-run failed
+jobs" is the recovery. The packages' `release` scripts are the old one-step
+release-it flow; they push to `main`, which the ruleset refuses.
 
 ## Working agreement
 

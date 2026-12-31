@@ -1,48 +1,78 @@
 name: NPM Publish
 
+# Starts on the merge of a version PR (see prepare-release.yml) and publishes exactly that commit,
+# so the npm package, its provenance and the tag all point to the same code.
 on:
-  workflow_dispatch:
-    inputs:
-      package:
-        description: 'Which package to release ("all" only releases packages changed since their last tag; picking one forces its release)'
-        required: true
-        type: choice
-        default: 'all'
-        options:
-          - all
-          - cddl
-          - cddl2ts
-          - cddl2java
-          - cddl2py
-          - cddl2swift
-          - cddl2kotlin
-      releaseType:
-        description: "Release type - major, minor or patch"
-        required: true
-        type: choice
-        default: 'patch'
-        options:
-          - patch
-          - minor
-          - major
+  push:
+    branches:
+      - main
+    paths:
+      - 'packages/*/package.json'
 
-# Static group (not github.ref): every dispatch releases main, so two dispatches from
-# different branches must still serialize against each other, not run in parallel.
-# Known limitation: GitHub only keeps one pending run per group. If a 3rd dispatch
-# arrives while a 2nd is already queued behind a running 1st, the 2nd is silently
-# cancelled before it runs any steps. Avoid triggering overlapping release dispatches.
-concurrency:
-  group: release
-  cancel-in-progress: false
+permissions: {}
+
+# bash adds pipefail, so a failed command before a pipe fails the step.
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Release order: the first package is a workspace:* dependency of the others.
+  PACKAGES: cddl cddl2ts cddl2java cddl2py cddl2swift cddl2kotlin
 
 jobs:
-  test:
+  select:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      releaseFirst: ${{ steps.set.outputs.releaseFirst }}
+      dependents: ${{ steps.set.outputs.dependents }}
     steps:
-      # Pinned like prepare/release-* below, so a dispatch from another branch can't skip testing main.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Clone Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 'main'
+          fetch-depth: 0
+          fetch-tags: true
+      - id: set
+        # Only the commit that changed the version releases it: a later push that touches package.json
+        # (a Dependabot merge) must not start a second run that publishes and tags a different commit.
+        run: |
+          first=${PACKAGES%% *}
+          releaseFirst=false
+          dependents=()
+          for name in $PACKAGES; do
+            version=$(node -p "require('./packages/$name/package.json').version")
+            before=$(git show "HEAD^:packages/$name/package.json" 2>/dev/null | node -p "JSON.parse(require('fs').readFileSync(0, 'utf8')).version" 2>/dev/null || true)
+            if [ "$version" = "$before" ]; then
+              echo "$name $version: version not changed by this commit, skipping"
+            elif git rev-parse -q --verify "refs/tags/$name-v$version" >/dev/null; then
+              echo "$name $version: already tagged, skipping"
+            elif [ "$name" = "$first" ]; then
+              echo "$name $version: no tag, releasing"
+              releaseFirst=true
+            else
+              echo "$name $version: no tag, releasing"
+              dependents+=("$name")
+            fi
+          done
+          if [ ${#dependents[@]} -eq 0 ]; then
+            dependents_json="[]"
+          else
+            dependents_json=$(printf '%s\n' "${dependents[@]}" | jq -R . | jq -sc .)
+          fi
+          echo "releaseFirst=$releaseFirst" >> "$GITHUB_OUTPUT"
+          echo "dependents=$dependents_json" >> "$GITHUB_OUTPUT"
+
+  # Before the approval, so a broken commit fails without asking anyone.
+  test:
+    needs: select
+    if: ${{ needs.select.outputs.releaseFirst == 'true' || needs.select.outputs.dependents != '[]' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -55,76 +85,40 @@ jobs:
       - name: Validates compiling, typechecks, unit tests and CLI tests
         run: pnpm run checks:all
 
-  prepare:
-    needs: test
+  # One approval for all the packages of this run. Required reviewers: project-publishers.
+  approve:
+    needs: [select, test]
+    if: ${{ needs.select.outputs.releaseFirst == 'true' || needs.select.outputs.dependents != '[]' }}
     runs-on: ubuntu-latest
-    outputs:
-      # cddl is a workspace:* dependency of the rest, so it's split out and released first.
-      releaseCddl: ${{ steps.set.outputs.releaseCddl }}
-      dependents: ${{ steps.set.outputs.dependents }}
+    environment: release
+    permissions: {}
     steps:
-      - name: Clone Repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: 'main'
-          fetch-depth: 0
-          fetch-tags: true
-      - id: set
-        # package=all: only release packages changed since their last tag (or untagged).
-        # A specific package is an explicit choice, so it's always released.
-        run: |
-          if [ "${{ inputs.package }}" = "all" ]; then
-            packages=()
-            for name in cddl cddl2ts cddl2java cddl2py cddl2swift cddl2kotlin; do
-              dir="packages/$name"
-              last_tag=$(git tag -l "${name}-v*" --sort=-v:refname | head -n1)
-              if [ -z "$last_tag" ]; then
-                echo "$name: no previous release tag, including"
-                packages+=("$name")
-              # tsconfig.json is also in every package's release-it changelog/bump scope (.release-it.base.ts).
-              elif ! git diff --quiet "$last_tag"..HEAD -- "$dir" tsconfig.json; then
-                echo "$name: changes since $last_tag, including"
-                packages+=("$name")
-              else
-                echo "$name: no changes since $last_tag, skipping"
-              fi
-            done
-          else
-            packages=("${{ inputs.package }}")
-          fi
+      - run: echo "Release approved"
 
-          releaseCddl=false
-          dependents=()
-          for name in "${packages[@]}"; do
-            if [ "$name" = "cddl" ]; then
-              releaseCddl=true
-            else
-              dependents+=("$name")
-            fi
-          done
-
-          if [ ${#dependents[@]} -eq 0 ]; then
-            dependents_json="[]"
-          else
-            dependents_json=$(printf '%s\n' "${dependents[@]}" | jq -R . | jq -sc .)
-          fi
-          echo "releaseCddl=$releaseCddl" >> "$GITHUB_OUTPUT"
-          echo "dependents=$dependents_json" >> "$GITHUB_OUTPUT"
-
-  release-cddl:
-    needs: prepare
-    if: ${{ needs.prepare.outputs.releaseCddl == 'true' }}
+  release-first:
+    needs: [select, approve]
+    if: ${{ needs.select.outputs.releaseFirst == 'true' }}
     runs-on: ubuntu-latest
+    # The npm environment allows only main and has no reviewers. npm trusted publishing requires it, so a
+    # changed publish.yml on another branch gets no npm token. The approval is on the approve job.
+    environment: npm
+    # Per job, not per workflow: every Dependabot merge also starts this workflow, and a workflow-level
+    # group keeps only one pending run, so a later run could cancel a release that waits in the queue.
+    concurrency:
+      group: publish-first
+      cancel-in-progress: false
     permissions:
-      contents: write
-      pull-requests: write
-      id-token: write
+      contents: write # push the tag, create the GitHub release
+      actions: read # read who approved the release environment
+      id-token: write # npm trusted publishing and provenance
     steps:
+      - name: Select Package
+        run: echo "PKG=${PACKAGES%% *}" >> "$GITHUB_ENV"
       - name: Clone Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 'main'
-          fetch-depth: 0 # Required to fetch all tags for release-it
+          fetch-depth: 0 # release-it reads the previous tag for the release notes
+          fetch-tags: true
       - name: Setup PNPM
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Setup Node Version
@@ -135,43 +129,106 @@ jobs:
           check-latest: true
           cache: 'pnpm'
           registry-url: https://registry.npmjs.org/
-      - name: Setup Git
-        run: |
-          git config --global user.email "bot@webdriver.io"
-          git config --global user.name "WebdriverIO Release Bot"
       - name: Install Dependencies
         run: pnpm install --frozen-lockfile
+      - name: Release Notes
+        id: notes
+        # On the parent commit, so the version commit itself is not in the notes.
+        run: |
+          version=$(node -p "require('./packages/$PKG/package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          # release-it needs a branch, not a detached HEAD.
+          git switch -q -c release-notes HEAD^
+          (cd "packages/$PKG" && pnpm exec release-it "$version" --config .release-it.ts --changelog --ci --no-git.requireUpstream) \
+            | sed -n '/^## /,$p' > "$RUNNER_TEMP/notes.md"
+          git switch -q --detach "$GITHUB_SHA"
+          if [ ! -s "$RUNNER_TEMP/notes.md" ]; then
+            echo "::error::release-it made no release notes for $PKG $version."
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/notes.md"
       - name: Build Package
         run: pnpm run build
         env:
           NODE_ENV: production
-      - name: Release
-        working-directory: packages/cddl
-        run: pnpm run release:ci -- ${{ inputs.releaseType }}
+      - name: Publish to npm
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.notes.outputs.version }}
           NPM_CONFIG_PROVENANCE: true
+        run: |
+          # Only E404 means "not published": another error (network, registry) must not start a second publish.
+          if published=$(npm view "$PKG@$VERSION" version 2>"$RUNNER_TEMP/npm-view.log"); then
+            if [ -n "$published" ]; then
+              echo "$PKG@$VERSION is already published, skipping"
+              exit 0
+            fi
+          elif ! grep -q E404 "$RUNNER_TEMP/npm-view.log"; then
+            cat "$RUNNER_TEMP/npm-view.log"
+            echo "::error::npm view $PKG@$VERSION failed, so it is not known if it is published."
+            exit 1
+          fi
+          cd "packages/$PKG"
+          pnpm publish --access public --no-git-checks
+      - name: Tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.notes.outputs.version }}
+          ACTOR: ${{ github.actor }}
+          ACTOR_ID: ${{ github.actor_id }}
+        run: |
+          tag="$PKG-v$VERSION"
+          existing=$(git rev-parse -q --verify "refs/tags/$tag^{commit}" || true)
+          if [ "$existing" = "$GITHUB_SHA" ]; then
+            echo "$tag already points to this commit, skipping"
+            exit 0
+          elif [ -n "$existing" ]; then
+            echo "::error::$tag already points to $existing, not to $GITHUB_SHA."
+            exit 1
+          fi
+          approvers=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" \
+            --jq '[.[].user.login] | unique | map("@" + .) | join(", ")')
+          git config user.name "$ACTOR"
+          git config user.email "${ACTOR_ID}+${ACTOR}@users.noreply.github.com"
+          git tag -a "$tag" -m "$PKG $VERSION" -m "Merged by @$ACTOR, approved by ${approvers:-nobody}." "$GITHUB_SHA"
+          git push origin "refs/tags/$tag"
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.notes.outputs.version }}
+        run: |
+          tag="$PKG-v$VERSION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "The $tag release already exists, skipping"
+            exit 0
+          fi
+          gh release create "$tag" --verify-tag --title "$PKG $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
 
   release-dependents:
-    needs: [prepare, release-cddl]
-    # Proceeds if release-cddl succeeded or was skipped (cddl not in this release), but not if it failed.
-    if: ${{ !failure() && !cancelled() && needs.prepare.outputs.dependents != '[]' }}
+    needs: [select, approve, release-first]
+    # Proceeds if release-first succeeded or was skipped (not in this release), but not if it failed.
+    if: ${{ !failure() && !cancelled() && needs.select.outputs.dependents != '[]' }}
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
-        package: ${{ fromJson(needs.prepare.outputs.dependents) }}
+        package: ${{ fromJson(needs.select.outputs.dependents) }}
     runs-on: ubuntu-latest
+    environment: npm
+    concurrency:
+      group: publish-${{ matrix.package }}
+      cancel-in-progress: false
     permissions:
-      contents: write
-      pull-requests: write
-      id-token: write
+      contents: write # push the tag, create the GitHub release
+      actions: read # read who approved the release environment
+      id-token: write # npm trusted publishing and provenance
+    env:
+      PKG: ${{ matrix.package }}
     steps:
       - name: Clone Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 'main'
-          fetch-depth: 0 # Required to fetch all tags for release-it
+          fetch-depth: 0 # release-it reads the previous tag for the release notes
+          fetch-tags: true
       - name: Setup PNPM
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - name: Setup Node Version
@@ -182,19 +239,87 @@ jobs:
           check-latest: true
           cache: 'pnpm'
           registry-url: https://registry.npmjs.org/
-      - name: Setup Git
-        run: |
-          git config --global user.email "bot@webdriver.io"
-          git config --global user.name "WebdriverIO Release Bot"
       - name: Install Dependencies
         run: pnpm install --frozen-lockfile
+      - name: Check First Package Is Published
+        # pnpm publish writes the workspace version of the first package in place of workspace:*.
+        # release-first pushes the tag only after npm accepted the package, so the tag is the proof,
+        # with no wait for the npm registry to show the new version.
+        run: |
+          first=${PACKAGES%% *}
+          version=$(node -p "require('./packages/$first/package.json').version")
+          if ! git rev-parse -q --verify "refs/tags/$first-v$version" >/dev/null; then
+            echo "::error::$PKG depends on $first@$version, which has no $first-v$version tag. Release $first first."
+            exit 1
+          fi
+      - name: Release Notes
+        id: notes
+        # On the parent commit, so the version commit itself is not in the notes.
+        run: |
+          version=$(node -p "require('./packages/$PKG/package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          # release-it needs a branch, not a detached HEAD.
+          git switch -q -c release-notes HEAD^
+          (cd "packages/$PKG" && pnpm exec release-it "$version" --config .release-it.ts --changelog --ci --no-git.requireUpstream) \
+            | sed -n '/^## /,$p' > "$RUNNER_TEMP/notes.md"
+          git switch -q --detach "$GITHUB_SHA"
+          if [ ! -s "$RUNNER_TEMP/notes.md" ]; then
+            echo "::error::release-it made no release notes for $PKG $version."
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/notes.md"
       - name: Build Package
         run: pnpm run build
         env:
           NODE_ENV: production
-      - name: Release
-        working-directory: packages/${{ matrix.package }}
-        run: pnpm run release:ci -- ${{ inputs.releaseType }}
+      - name: Publish to npm
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.notes.outputs.version }}
           NPM_CONFIG_PROVENANCE: true
+        run: |
+          # Only E404 means "not published": another error (network, registry) must not start a second publish.
+          if published=$(npm view "$PKG@$VERSION" version 2>"$RUNNER_TEMP/npm-view.log"); then
+            if [ -n "$published" ]; then
+              echo "$PKG@$VERSION is already published, skipping"
+              exit 0
+            fi
+          elif ! grep -q E404 "$RUNNER_TEMP/npm-view.log"; then
+            cat "$RUNNER_TEMP/npm-view.log"
+            echo "::error::npm view $PKG@$VERSION failed, so it is not known if it is published."
+            exit 1
+          fi
+          cd "packages/$PKG"
+          pnpm publish --access public --no-git-checks
+      - name: Tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.notes.outputs.version }}
+          ACTOR: ${{ github.actor }}
+          ACTOR_ID: ${{ github.actor_id }}
+        run: |
+          tag="$PKG-v$VERSION"
+          existing=$(git rev-parse -q --verify "refs/tags/$tag^{commit}" || true)
+          if [ "$existing" = "$GITHUB_SHA" ]; then
+            echo "$tag already points to this commit, skipping"
+            exit 0
+          elif [ -n "$existing" ]; then
+            echo "::error::$tag already points to $existing, not to $GITHUB_SHA."
+            exit 1
+          fi
+          approvers=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" \
+            --jq '[.[].user.login] | unique | map("@" + .) | join(", ")')
+          git config user.name "$ACTOR"
+          git config user.email "${ACTOR_ID}+${ACTOR}@users.noreply.github.com"
+          git tag -a "$tag" -m "$PKG $VERSION" -m "Merged by @$ACTOR, approved by ${approvers:-nobody}." "$GITHUB_SHA"
+          git push origin "refs/tags/$tag"
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.notes.outputs.version }}
+        run: |
+          tag="$PKG-v$VERSION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "The $tag release already exists, skipping"
+            exit 0
+          fi
+          gh release create "$tag" --verify-tag --title "$PKG $VERSION" --notes-file "$RUNNER_TEMP/notes.md"

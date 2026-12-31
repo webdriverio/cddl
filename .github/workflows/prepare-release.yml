@@ -1,0 +1,188 @@
+name: Prepare Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: 'Which package to release ("all" only selects packages changed since their last tag; picking one forces its release)'
+        required: true
+        type: choice
+        default: 'all'
+        options:
+          - all
+          - cddl
+          - cddl2ts
+          - cddl2java
+          - cddl2py
+          - cddl2swift
+          - cddl2kotlin
+      releaseType:
+        description: "Release type - major, minor or patch"
+        required: true
+        type: choice
+        default: 'patch'
+        options:
+          - patch
+          - minor
+          - major
+
+concurrency:
+  group: prepare-release
+  cancel-in-progress: false
+
+permissions: {}
+
+# bash adds pipefail, so a failed command before a pipe fails the step.
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Release order: the first package is a workspace:* dependency of the others.
+  PACKAGES: cddl cddl2ts cddl2java cddl2py cddl2swift cddl2kotlin
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the release branch (main itself requires a PR)
+      pull-requests: write # open the version PR
+      actions: write # start Test: a PR opened with GITHUB_TOKEN starts no workflow
+    steps:
+      - name: Clone Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 'main'
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Setup PNPM
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Setup Node Version
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.x
+          # the runner cache can hold a 24.x below the engines floor
+          check-latest: true
+          cache: 'pnpm'
+      - name: Install Dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Stop if a version PR is open
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Two open version PRs would bump from the same base and publish the same versions twice.
+        run: |
+          open=$(gh pr list --state open --limit 100 --json number,headRefName \
+            --jq '[.[] | select(.headRefName | startswith("release/")) | "#\(.number)"] | join(" ")')
+          if [ -n "$open" ]; then
+            echo "::error::A version PR is already open: $open. Merge or close it first."
+            exit 1
+          fi
+      - name: Stop if a merged version is not released
+        # NPM Publish may still wait for approval, or its approval was rejected: bumping again would skip that version.
+        # A package with no tag at all was never released, so its first release can be prepared.
+        run: |
+          for name in $PACKAGES; do
+            version=$(node -p "require('./packages/$name/package.json').version")
+            if [ -z "$(git tag -l "$name-v*")" ]; then
+              continue
+            fi
+            if ! git rev-parse -q --verify "refs/tags/$name-v$version" >/dev/null; then
+              echo "::error::$name $version is on main but has no $name-v$version tag. Approve or re-run its NPM Publish run first."
+              exit 1
+            fi
+          done
+      - name: Select Packages
+        id: select
+        env:
+          PACKAGE: ${{ inputs.package }}
+        # tsconfig.json is also in every package's release-it changelog/bump scope (.release-it.base.ts).
+        run: |
+          if [ "$PACKAGE" = "all" ]; then
+            selected=()
+            for name in $PACKAGES; do
+              last_tag=$(git tag -l "${name}-v*" --sort=-v:refname | head -n1)
+              if [ -z "$last_tag" ]; then
+                echo "$name: no previous release tag, including"
+                selected+=("$name")
+              elif ! git diff --quiet "$last_tag"..HEAD -- "packages/$name" tsconfig.json; then
+                echo "$name: changes since $last_tag, including"
+                selected+=("$name")
+              else
+                echo "$name: no changes since $last_tag, skipping"
+              fi
+            done
+          else
+            selected=("$PACKAGE")
+          fi
+          if [ ${#selected[@]} -eq 0 ]; then
+            echo "::error::No package changed since its last release tag."
+            exit 1
+          fi
+          echo "packages=${selected[*]}" >> "$GITHUB_OUTPUT"
+      - name: Bump Versions
+        id: bump
+        env:
+          SELECTED: ${{ steps.select.outputs.packages }}
+          RELEASE_TYPE: ${{ inputs.releaseType }}
+        run: |
+          rows="" tags="" summary=""
+          : > "$RUNNER_TEMP/notes.md"
+          for name in $SELECTED; do
+            dir="packages/$name"
+            old=$(node -p "require('./$dir/package.json').version")
+            new=$(cd "$dir" && npm version "$RELEASE_TYPE" --no-git-tag-version --ignore-scripts)
+            new=${new#v}
+            # The same scoped notes that NPM Publish puts in the GitHub release.
+            notes=$(cd "$dir" && pnpm exec release-it "$new" --config .release-it.ts --changelog --ci | sed -n '/^## /,$p')
+            if [ -z "$notes" ]; then
+              echo "::error::release-it made no release notes for $name $new."
+              exit 1
+            fi
+            printf '<details><summary>%s %s</summary>\n\n%s\n\n</details>\n\n' "$name" "$new" "$notes" >> "$RUNNER_TEMP/notes.md"
+            rows+="| $name | $old | $new |"$'\n'
+            tags+="${tags:+, }\`$name-v$new\`"
+            summary+="${summary:+, }$name v$new"
+          done
+          set -- $SELECTED
+          if [ $# -eq 1 ]; then
+            title="chore($1): release v${summary#* v}"
+          else
+            title="chore: release $summary"
+          fi
+          {
+            echo "title=$title"
+            echo "tags=$tags"
+            echo "rows<<EOF"
+            printf '%s' "$rows"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - name: Open Version PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          ACTOR_ID: ${{ github.actor_id }}
+          TITLE: ${{ steps.bump.outputs.title }}
+          ROWS: ${{ steps.bump.outputs.rows }}
+          TAGS: ${{ steps.bump.outputs.tags }}
+          RELEASE_TYPE: ${{ inputs.releaseType }}
+          PUBLISH_URL: ${{ github.server_url }}/${{ github.repository }}/actions/workflows/publish.yml
+          BRANCH: release/${{ github.run_number }}
+        # The commit is under the person who started this run; after the squash merge it stays the author.
+        run: |
+          git config user.name "$ACTOR"
+          git config user.email "${ACTOR_ID}+${ACTOR}@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git add packages/*/package.json
+          git commit -m "$TITLE"
+          git push origin "$BRANCH"
+          node -e '
+            const fs = require("node:fs")
+            const e = process.env
+            const values = { packages: e.ROWS.trimEnd(), actor: e.ACTOR, releaseType: e.RELEASE_TYPE,
+              publishUrl: e.PUBLISH_URL, tags: e.TAGS, notes: fs.readFileSync(e.RUNNER_TEMP + "/notes.md", "utf8").trimEnd() }
+            let body = fs.readFileSync(".github/release-pr-body.md", "utf8")
+            for (const [key, value] of Object.entries(values)) body = body.replaceAll(`{{${key}}}`, () => value)
+            fs.writeFileSync(e.RUNNER_TEMP + "/body.md", body)
+          '
+          gh pr create --base main --head "$BRANCH" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+          gh workflow run test.yml --ref "$BRANCH"
