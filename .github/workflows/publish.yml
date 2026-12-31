@@ -135,8 +135,9 @@ jobs:
           version=$(node -p "require('./packages/$PKG/package.json').version")
           echo "version=$version" >> "$GITHUB_OUTPUT"
           # release-it needs a branch, not a detached HEAD.
+          # --no-git.push: release-it otherwise checks that it can push, and git has no credentials here.
           git switch -q -c release-notes HEAD^
-          (cd "packages/$PKG" && pnpm exec release-it "$version" --config .release-it.ts --changelog --ci --no-git.requireUpstream) \
+          (cd "packages/$PKG" && pnpm exec release-it "$version" --config .release-it.ts --changelog --ci --no-git.requireUpstream --no-git.push) \
             | sed -n '/^## /,$p' > "$RUNNER_TEMP/notes.md"
           git switch -q --detach "$GITHUB_SHA"
           if [ ! -s "$RUNNER_TEMP/notes.md" ]; then
@@ -272,8 +273,9 @@ jobs:
           version=$(node -p "require('./packages/$PKG/package.json').version")
           echo "version=$version" >> "$GITHUB_OUTPUT"
           # release-it needs a branch, not a detached HEAD.
+          # --no-git.push: release-it otherwise checks that it can push, and git has no credentials here.
           git switch -q -c release-notes HEAD^
-          (cd "packages/$PKG" && pnpm exec release-it "$version" --config .release-it.ts --changelog --ci --no-git.requireUpstream) \
+          (cd "packages/$PKG" && pnpm exec release-it "$version" --config .release-it.ts --changelog --ci --no-git.requireUpstream --no-git.push) \
             | sed -n '/^## /,$p' > "$RUNNER_TEMP/notes.md"
           git switch -q --detach "$GITHUB_SHA"
           if [ ! -s "$RUNNER_TEMP/notes.md" ]; then
