@@ -99,6 +99,9 @@ jobs:
     needs: [select, approve]
     if: ${{ needs.select.outputs.releaseFirst == 'true' }}
     runs-on: ubuntu-latest
+    # The npm environment allows only main and has no reviewers. npm trusted publishing requires it, so a
+    # changed publish.yml on another branch gets no npm token. The approval is on the approve job.
+    environment: npm
     # Per job, not per workflow: every Dependabot merge also starts this workflow, and a workflow-level
     # group keeps only one pending run, so a later run could cancel a release that waits in the queue.
     concurrency:
@@ -210,6 +213,7 @@ jobs:
       matrix:
         package: ${{ fromJson(needs.select.outputs.dependents) }}
     runs-on: ubuntu-latest
+    environment: npm
     concurrency:
       group: publish-${{ matrix.package }}
       cancel-in-progress: false

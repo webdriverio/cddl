@@ -89,10 +89,12 @@ token or GitHub App is needed:
    picking one package always selects it.
 2. "NPM Publish" ([.github/workflows/publish.yml](.github/workflows/publish.yml))
    starts on the merge, on that exact commit, and releases each package whose
-   version has no `<pkg>-v<version>` tag yet. It waits for one approval of the
-   `release` environment (`project-publishers`), then publishes with npm
-   trusted publishing, tags and creates the GitHub release. Keep the file name:
-   npm trusted publishing is bound to it. `cddl` always releases first, in its
+   version this commit changed and that has no `<pkg>-v<version>` tag yet. It
+   waits for one approval of the `release` environment (`project-publishers`),
+   then publishes with npm trusted publishing, tags and creates the GitHub
+   release. The publish jobs use the `npm` environment (only `main`, no
+   reviewers). Keep the file name and the environment: the npm trusted
+   publisher of each package is bound to `publish.yml` and `npm`. `cddl` always releases first, in its
    own job, since every `cddl2*` package depends on it via `workspace:*`; the
    rest release afterward as a sequential matrix (and are skipped entirely if
    `cddl`'s release job fails).
