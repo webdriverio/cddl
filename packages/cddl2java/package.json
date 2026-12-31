@@ -36,7 +36,7 @@
     "@types/yargs": "^17.0.35"
   },
   "dependencies": {
-    "@babel/parser": "^7.29.0",
+    "@babel/parser": "^8.1.9",
     "camelcase": "^10.0.1",
     "cddl": "workspace:*",
     "recast": "^0.25.2",
