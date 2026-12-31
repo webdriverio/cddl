@@ -153,9 +153,16 @@ jobs:
           VERSION: ${{ steps.notes.outputs.version }}
           NPM_CONFIG_PROVENANCE: true
         run: |
-          if [ -n "$(npm view "$PKG@$VERSION" version 2>/dev/null || true)" ]; then
-            echo "$PKG@$VERSION is already published, skipping"
-            exit 0
+          # Only E404 means "not published": another error (network, registry) must not start a second publish.
+          if published=$(npm view "$PKG@$VERSION" version 2>"$RUNNER_TEMP/npm-view.log"); then
+            if [ -n "$published" ]; then
+              echo "$PKG@$VERSION is already published, skipping"
+              exit 0
+            fi
+          elif ! grep -q E404 "$RUNNER_TEMP/npm-view.log"; then
+            cat "$RUNNER_TEMP/npm-view.log"
+            echo "::error::npm view $PKG@$VERSION failed, so it is not known if it is published."
+            exit 1
           fi
           cd "packages/$PKG"
           pnpm publish --access public --no-git-checks
@@ -266,9 +273,16 @@ jobs:
           VERSION: ${{ steps.notes.outputs.version }}
           NPM_CONFIG_PROVENANCE: true
         run: |
-          if [ -n "$(npm view "$PKG@$VERSION" version 2>/dev/null || true)" ]; then
-            echo "$PKG@$VERSION is already published, skipping"
-            exit 0
+          # Only E404 means "not published": another error (network, registry) must not start a second publish.
+          if published=$(npm view "$PKG@$VERSION" version 2>"$RUNNER_TEMP/npm-view.log"); then
+            if [ -n "$published" ]; then
+              echo "$PKG@$VERSION is already published, skipping"
+              exit 0
+            fi
+          elif ! grep -q E404 "$RUNNER_TEMP/npm-view.log"; then
+            cat "$RUNNER_TEMP/npm-view.log"
+            echo "::error::npm view $PKG@$VERSION failed, so it is not known if it is published."
+            exit 1
           fi
           cd "packages/$PKG"
           pnpm publish --access public --no-git-checks
