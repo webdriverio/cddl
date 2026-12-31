@@ -37,7 +37,7 @@
   },
   "dependencies": {
     "@babel/parser": "^7.29.0",
-    "camelcase": "^9.0.0",
+    "camelcase": "^10.0.1",
     "cddl": "workspace:*",
     "recast": "^0.25.2",
     "yargs": "^18.2.0"
