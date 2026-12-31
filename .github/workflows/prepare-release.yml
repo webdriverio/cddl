@@ -79,9 +79,13 @@ jobs:
           fi
       - name: Stop if a merged version is not released
         # NPM Publish may still wait for approval, or its approval was rejected: bumping again would skip that version.
+        # A package with no tag at all was never released, so its first release can be prepared.
         run: |
           for name in $PACKAGES; do
             version=$(node -p "require('./packages/$name/package.json').version")
+            if [ -z "$(git tag -l "$name-v*")" ]; then
+              continue
+            fi
             if ! git rev-parse -q --verify "refs/tags/$name-v$version" >/dev/null; then
               echo "::error::$name $version is on main but has no $name-v$version tag. Approve or re-run its NPM Publish run first."
               exit 1
@@ -177,7 +181,7 @@ jobs:
             const values = { packages: e.ROWS.trimEnd(), actor: e.ACTOR, releaseType: e.RELEASE_TYPE,
               publishUrl: e.PUBLISH_URL, tags: e.TAGS, notes: fs.readFileSync(e.RUNNER_TEMP + "/notes.md", "utf8").trimEnd() }
             let body = fs.readFileSync(".github/release-pr-body.md", "utf8")
-            for (const [key, value] of Object.entries(values)) body = body.replaceAll(`{{${key}}}`, value)
+            for (const [key, value] of Object.entries(values)) body = body.replaceAll(`{{${key}}}`, () => value)
             fs.writeFileSync(e.RUNNER_TEMP + "/body.md", body)
           '
           gh pr create --base main --head "$BRANCH" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"

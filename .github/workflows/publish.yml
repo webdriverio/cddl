@@ -151,21 +151,14 @@ jobs:
       - name: Publish to npm
         env:
           VERSION: ${{ steps.notes.outputs.version }}
-          DRY_RUN: ${{ vars.NPM_DRY_RUN == 'true' }}
-          NPM_CONFIG_PROVENANCE: ${{ vars.NPM_DRY_RUN != 'true' }}
+          NPM_CONFIG_PROVENANCE: true
         run: |
-          if [ "$DRY_RUN" = true ]; then
-            echo "NPM_DRY_RUN: the tag stands in for the npm version"
-            published=$(git tag -l "$PKG-v$VERSION")
-          else
-            published=$(npm view "$PKG@$VERSION" version 2>/dev/null || true)
-          fi
-          if [ -n "$published" ]; then
+          if [ -n "$(npm view "$PKG@$VERSION" version 2>/dev/null || true)" ]; then
             echo "$PKG@$VERSION is already published, skipping"
             exit 0
           fi
           cd "packages/$PKG"
-          pnpm publish --access public --no-git-checks ${{ vars.NPM_DRY_RUN == 'true' && '--dry-run' || '' }}
+          pnpm publish --access public --no-git-checks
       - name: Tag
         env:
           GH_TOKEN: ${{ github.token }}
@@ -239,21 +232,19 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Check First Package Is Published
         # pnpm publish writes the workspace version of the first package in place of workspace:*.
-        env:
-          DRY_RUN: ${{ vars.NPM_DRY_RUN == 'true' }}
+        # The registry can return 404 for a new version for a short time, so try for up to 5 minutes.
         run: |
           first=${PACKAGES%% *}
           version=$(node -p "require('./packages/$first/package.json').version")
-          git fetch -q --tags origin
-          if [ "$DRY_RUN" = true ]; then
-            published=$(git tag -l "$first-v$version")
-          else
-            published=$(npm view "$first@$version" version 2>/dev/null || true)
-          fi
-          if [ -z "$published" ]; then
-            echo "::error::$PKG depends on $first@$version, which is not published. Release $first first."
-            exit 1
-          fi
+          for attempt in $(seq 1 10); do
+            if [ -n "$(npm view "$first@$version" version 2>/dev/null || true)" ]; then
+              exit 0
+            fi
+            echo "$first@$version is not on npm yet (attempt $attempt of 10)"
+            sleep 30
+          done
+          echo "::error::$PKG depends on $first@$version, which is not published. Release $first first."
+          exit 1
       - name: Release Notes
         id: notes
         # On the parent commit, so the version commit itself is not in the notes.
@@ -277,21 +268,14 @@ jobs:
       - name: Publish to npm
         env:
           VERSION: ${{ steps.notes.outputs.version }}
-          DRY_RUN: ${{ vars.NPM_DRY_RUN == 'true' }}
-          NPM_CONFIG_PROVENANCE: ${{ vars.NPM_DRY_RUN != 'true' }}
+          NPM_CONFIG_PROVENANCE: true
         run: |
-          if [ "$DRY_RUN" = true ]; then
-            echo "NPM_DRY_RUN: the tag stands in for the npm version"
-            published=$(git tag -l "$PKG-v$VERSION")
-          else
-            published=$(npm view "$PKG@$VERSION" version 2>/dev/null || true)
-          fi
-          if [ -n "$published" ]; then
+          if [ -n "$(npm view "$PKG@$VERSION" version 2>/dev/null || true)" ]; then
             echo "$PKG@$VERSION is already published, skipping"
             exit 0
           fi
           cd "packages/$PKG"
-          pnpm publish --access public --no-git-checks ${{ vars.NPM_DRY_RUN == 'true' && '--dry-run' || '' }}
+          pnpm publish --access public --no-git-checks
       - name: Tag
         env:
           GH_TOKEN: ${{ github.token }}
