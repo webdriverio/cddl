@@ -200,8 +200,8 @@ importers:
   packages/cddl:
     dependencies:
       camelcase:
-        specifier: ^9.0.0
-        version: 9.0.0
+        specifier: ^10.0.1
+        version: 10.0.1
       yargs:
         specifier: ^18.2.0
         version: 18.2.1
@@ -219,8 +219,8 @@ importers:
         specifier: ^7.29.0
         version: 7.29.9
       camelcase:
-        specifier: ^9.0.0
-        version: 9.0.0
+        specifier: ^10.0.1
+        version: 10.0.1
       cddl:
         specifier: workspace:*
         version: link:../cddl
@@ -241,8 +241,8 @@ importers:
   packages/cddl2kotlin:
     dependencies:
       camelcase:
-        specifier: ^9.0.0
-        version: 9.0.0
+        specifier: ^10.0.1
+        version: 10.0.1
       cddl:
         specifier: workspace:*
         version: link:../cddl
@@ -276,8 +276,8 @@ importers:
   packages/cddl2swift:
     dependencies:
       camelcase:
-        specifier: ^9.0.0
-        version: 9.0.0
+        specifier: ^10.0.1
+        version: 10.0.1
       cddl:
         specifier: workspace:*
         version: link:../cddl
@@ -298,8 +298,8 @@ importers:
         specifier: ^7.29.0
         version: 7.29.9
       camelcase:
-        specifier: ^9.0.0
-        version: 9.0.0
+        specifier: ^10.0.1
+        version: 10.0.1
       cddl:
         specifier: workspace:*
         version: link:../cddl
@@ -940,9 +940,9 @@ packages:
       magicast:
         optional: true
 
-  camelcase@9.0.0:
-    resolution: {integrity: sha512-TO9xmyXTZ9HUHI8M1OnvExxYB0eYVS/1e5s7IDMTAoIcwUd+aNcFODs6Xk83mobk0velyHFQgA1yIrvYc6wclw==}
-    engines: {node: '>=20'}
+  camelcase@10.0.1:
+    resolution: {integrity: sha512-r31wxbKfTXB6P6tNU/Pi95jt4w7uNFuL6HdOu8irqMgkFwbTikKMAyM3TNjEU2rTW5pMMSUuD5qFiyy7Ij+mSg==}
+    engines: {node: '>=22'}
 
   chai@6.3.0:
     resolution: {integrity: sha512-XWAtwJ6OHO+tj0EKCs0Y2UamnyOxseZWltU4x2U2wh8g4AigdjwvtUjvLP2tqkA/avxHEtzxNaqGq/YGNwckKg==}
@@ -2315,7 +2315,7 @@ snapshots:
     optionalDependencies:
       magicast: 0.5.5
 
-  camelcase@9.0.0: {}
+  camelcase@10.0.1: {}
 
   chai@6.3.0: {}
 
