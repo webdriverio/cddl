@@ -673,4 +673,146 @@ describe('transform edge cases', () => {
         } as any)])
         expect(output).toContain('Payload = bytes')
     })
+
+    it('should decode RFC 8610 byte string literals into Python bytes defaults', () => {
+        const output = transform([
+            group('byte-defaults', [
+                property('hex-null', ['bstr', 'null'], {
+                    Occurrence: { n: 0, m: 1 },
+                    Operator: {
+                        Type: 'default',
+                        Value: { Type: 'literal', Value: "h'00'", IsBytes: true, Unwrapped: false }
+                    }
+                }),
+                property('hex-spaced', 'bstr', {
+                    Occurrence: { n: 0, m: 1 },
+                    Operator: {
+                        Type: 'default',
+                        Value: { Type: 'literal', Value: "h'68 65 6c 6c 6f ff'", IsBytes: true, Unwrapped: false }
+                    }
+                }),
+                property('b64-url', 'bstr', {
+                    Occurrence: { n: 0, m: 1 },
+                    Operator: {
+                        Type: 'default',
+                        Value: { Type: 'literal', Value: "b64'_-8'", IsBytes: true, Unwrapped: false }
+                    }
+                }),
+                property('utf8-raw', 'bstr', {
+                    Occurrence: { n: 0, m: 1 },
+                    Operator: {
+                        Type: 'default',
+                        Value: { Type: 'literal', Value: "'hi\"\\\n'", IsBytes: true, Unwrapped: false }
+                    }
+                }),
+                property('invalid-hex', 'bstr', {
+                    Occurrence: { n: 0, m: 1 },
+                    Operator: {
+                        Type: 'default',
+                        Value: { Type: 'literal', Value: "h'0'", IsBytes: true, Unwrapped: false }
+                    }
+                })
+            ])
+        ], { pydantic: true })
+
+        expect(output).toContain('hex_null: Optional[Union[bytes, None]] = Field(default=b"\\x00")')
+        expect(output).toContain('hex_spaced: Optional[bytes] = Field(default=b"hello\\xff")')
+        expect(output).toContain('b64_url: Optional[bytes] = Field(default=b"\\xff\\xef")')
+        expect(output).toContain('utf8_raw: Optional[bytes] = Field(default=b"hi\\"\\\\\\n")')
+        expect(output).toContain('invalid_hex: Optional[bytes] = None')
+        expect(output).not.toContain('Field(default="h\'')
+    })
+
+    it('should emit numeric dict for range keys and clearly reject generic rules', () => {
+        const rangeKey = {
+            Type: 'range',
+            Value: {
+                Min: { Type: 'literal', Value: 3, Unwrapped: false },
+                Max: { Type: 'literal', Value: 255, Unwrapped: false },
+                Inclusive: true
+            },
+            Unwrapped: false
+        }
+        const output = transform([
+            group('ports', [
+                property('3..255', ['int'], {
+                    Occurrence: { n: 0, m: Infinity },
+                    KeyType: rangeKey as any
+                })
+            ]),
+            group('poly-ports', [
+                property('3..255', ['int', 'tstr'], {
+                    Occurrence: { n: 0, m: Infinity },
+                    KeyType: rangeKey as any
+                })
+            ]),
+            group('holder', [
+                property('inline-map', {
+                    Type: 'group',
+                    Name: '',
+                    IsChoiceAddition: false,
+                    Properties: [
+                        property('3..255', ['int', 'tstr'], {
+                            Occurrence: { n: 0, m: Infinity },
+                            KeyType: rangeKey as any
+                        })
+                    ],
+                    Comments: []
+                } as any)
+            ])
+        ])
+        expect(output).toContain('Ports = dict[int, int]')
+        expect(output).toContain('PolyPorts = dict[int, Union[int, str]]')
+        expect(output).toContain('inline_map: dict[int, Union[int, str]]')
+        expect(output).not.toContain('3..255')
+
+        // Named field whose name collides with a native type (colon sets HasCut: true) must stay a class, not a dict
+        const namedFieldAst = [
+            group('message', [
+                property('text', ['int', 'tstr'], { HasCut: true })
+            ]),
+            group('opt-message', [
+                property('text', ['int', 'tstr'], { HasCut: true, Occurrence: { n: 0, m: 1 } })
+            ])
+        ]
+        const typedDictOut = transform(namedFieldAst)
+        expect(typedDictOut).toContain('class Message(TypedDict):')
+        expect(typedDictOut).toContain('text: Union[int, str]')
+        expect(typedDictOut).toContain('class OptMessage(TypedDict):')
+        expect(typedDictOut).toContain('text: NotRequired[Union[int, str]]')
+        expect(typedDictOut).not.toContain('Message = dict[')
+
+        const pydanticOut = transform(namedFieldAst, { pydantic: true })
+        expect(pydanticOut).toContain('class Message(BaseModel):')
+        expect(pydanticOut).toContain('text: Union[int, str]')
+        expect(pydanticOut).toContain('class OptMessage(BaseModel):')
+        expect(pydanticOut).not.toContain('Message = dict[')
+
+        // Explicit arrow map keys (HasCut: false or unbounded occurrence with cut arrow ^=>) still emit dicts
+        const arrowMapOut = transform([
+            group('str-map', [
+                property('text', ['int', 'tstr'], { HasCut: false, Occurrence: { n: 0, m: Infinity } })
+            ]),
+            group('single-arrow-map', [
+                property('text', ['int', 'tstr'], { HasCut: false, Occurrence: { n: 1, m: 1 } })
+            ]),
+            group('cut-arrow-map', [
+                property('text', ['int', 'tstr'], { HasCut: true, Occurrence: { n: 0, m: Infinity } })
+            ]),
+            group('bounded-cut-arrow-map', [
+                property('tstr', ['int', 'tstr'], { HasCut: true, KeyType: 'tstr' as any, Occurrence: { n: 1, m: 1 } })
+            ])
+        ])
+        expect(arrowMapOut).toContain('StrMap = dict[str, Union[int, str]]')
+        expect(arrowMapOut).toContain('SingleArrowMap = dict[str, Union[int, str]]')
+        expect(arrowMapOut).toContain('CutArrowMap = dict[str, Union[int, str]]')
+        expect(arrowMapOut).toContain('BoundedCutArrowMap = dict[str, Union[int, str]]')
+
+        expect(() => transform([
+            {
+                ...array('pair', [unnamedProperty(groupRef('t'))]),
+                GenericParameters: ['t']
+            }
+        ])).toThrow('Generic CDDL rules and references are not yet supported by cddl2py')
+    })
 })

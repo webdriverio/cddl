@@ -12,6 +12,7 @@ import {
     isUnNamedProperty,
     isPropertyReference,
     isRange,
+    isRangeKeyProperty,
     isVariable,
     pascalCase,
     type Assignment,
@@ -116,11 +117,114 @@ function exportWithComments (
     return expr
 }
 
+function isRecordKeyProperty (prop: Property) {
+    return RECORD_KEY_TYPES.has(prop.Name) || isRangeKeyProperty(prop)
+}
+
+function getRecordKeyTSType (prop: Property) {
+    return isRangeKeyProperty(prop) ? b.tsNumberKeyword() : NATIVE_TYPES[prop.Name]
+}
+
 function isExtensibleRecordProperty (prop: Property) {
-    return !isUnNamedProperty(prop) &&
-        prop.Occurrence.m === Infinity &&
-        !prop.HasCut &&
+    if (isUnNamedProperty(prop)) {
+        return false
+    }
+    if (isRangeKeyProperty(prop)) {
+        return true
+    }
+    return prop.Occurrence.m === Infinity &&
+        (!prop.HasCut || typeof prop.KeyType === 'string') &&
         RECORD_KEY_TYPES.has(prop.Name)
+}
+
+function extractRefTarget (
+    node: unknown,
+    allowNestedFallback = false
+): { name: string, genericArgs?: (PropertyType | PropertyType[])[] } | undefined {
+    if (typeof node === 'string') {
+        return { name: node }
+    }
+    if (!node || typeof node !== 'object') {
+        return undefined
+    }
+    if (Array.isArray(node)) {
+        if (node.length === 0 || typeof node[0] === 'string') {
+            return undefined
+        }
+        return extractRefTarget(node[0], true)
+    }
+    if (isGroup(node) && Array.isArray(node.Properties)) {
+        return undefined
+    }
+    if (isNamedGroupReference(node)) {
+        const ref = node as PropertyReference
+        return { name: String(ref.Value || ref.Type), genericArgs: ref.GenericArguments }
+    }
+    if (isUnNamedProperty(node as Property)) {
+        const prop = node as Property
+        if (isNamedGroupReference(prop.Type)) {
+            const ref = prop.Type as PropertyReference
+            return { name: String(ref.Value || ref.Type), genericArgs: ref.GenericArguments }
+        }
+        if (isGroup(prop.Type) && prop.Type.Properties && prop.Type.Properties.length === 1) {
+            const subProp = prop.Type.Properties[0] as Property
+            if (isNamedGroupReference(subProp.Type)) {
+                const ref = subProp.Type as PropertyReference
+                return { name: String(ref.Value || ref.Type), genericArgs: ref.GenericArguments }
+            }
+            if (Array.isArray(subProp.Type) && subProp.Type.length === 1 && isNamedGroupReference(subProp.Type[0])) {
+                const ref = subProp.Type[0] as PropertyReference
+                return { name: String(ref.Value || ref.Type), genericArgs: ref.GenericArguments }
+            }
+        }
+        if (allowNestedFallback && prop.Type && typeof prop.Type === 'object' && !Array.isArray(prop.Type)) {
+            const inner = prop.Type as Record<string, unknown>
+            const innerFallback = inner.Value || inner.Type
+            if (typeof innerFallback === 'string') {
+                return {
+                    name: innerFallback,
+                    genericArgs: inner.GenericArguments as (PropertyType | PropertyType[])[] | undefined
+                }
+            }
+        }
+        return undefined
+    }
+    if (allowNestedFallback) {
+        const obj = node as Record<string, unknown>
+        const fallback = obj.Value || obj.Type
+        if (typeof fallback === 'string') {
+            return { name: fallback, genericArgs: obj.GenericArguments as (PropertyType | PropertyType[])[] | undefined }
+        }
+    }
+    return undefined
+}
+
+function createTypeParameterDeclaration (params?: string[]) {
+    if (!params || params.length === 0) {
+        return null
+    }
+    return b.tsTypeParameterDeclaration(
+        params.map((param) => b.tsTypeParameter(pascalCase(param)))
+    )
+}
+
+function createTypeReference (
+    name: string,
+    genericArgs: (PropertyType | PropertyType[])[] | undefined,
+    options: TransformSettings
+) {
+    const typeParams = genericArgs && genericArgs.length > 0
+        ? b.tsTypeParameterInstantiation(
+            genericArgs.map((arg) => {
+                if (Array.isArray(arg)) {
+                    const members = flattenUnionMembers(arg.map((item) => parseUnionType(item, options)))
+                    return members.length === 1 ? members[0] : b.tsUnionType(members)
+                }
+                return parseUnionType(arg, options)
+            })
+        )
+        : null
+    return b.tsTypeReference(b.identifier(pascalCase(name)), typeParams)
 }
 
 function toSnakeCase (name: string) {
@@ -159,10 +263,11 @@ function parseAssignment (assignment: Assignment, options: TransformSettings) {
         if (propType.length === 1 && propType[0].Type === 'range') {
             typeParameters = b.tsNumberKeyword()
         } else {
-            typeParameters = b.tsUnionType(propType.map((prop) => parseUnionType(prop, options)))
+            typeParameters = b.tsUnionType(flattenUnionMembers(propType.map((prop) => parseUnionType(prop, options))))
         }
 
         const expr = b.tsTypeAliasDeclaration(id, typeParameters)
+        expr.typeParameters = createTypeParameterDeclaration(assignment.GenericParameters)
         expr.comments = getAssignmentComments(assignment)
         return exportWithComments(expr)
     }
@@ -206,9 +311,11 @@ function parseAssignment (assignment: Assignment, options: TransformSettings) {
                             // Handle un-named properties (bare types) in choices.
                             // Native types / literals
                             if (isNamedGroupReference(typeVal)) {
-                                return b.tsTypeReference(
-                                   b.identifier(pascalCase(typeVal.Value || typeVal.Type))
-                               )
+                                return createTypeReference(
+                                    typeVal.Value || typeVal.Type,
+                                    (typeVal as PropertyReference).GenericArguments,
+                                    options
+                                )
                             }
                             return parseUnionType(typeVal, options)
                        }
@@ -237,8 +344,10 @@ function parseAssignment (assignment: Assignment, options: TransformSettings) {
                     } else {
                         const typeVal = Array.isArray(mixin.Type) ? mixin.Type[0] : mixin.Type
                         if (isNamedGroupReference(typeVal)) {
-                            intersections.push(b.tsTypeReference(
-                                b.identifier(pascalCase(typeVal.Value))
+                            intersections.push(createTypeReference(
+                                typeVal.Value,
+                                (typeVal as PropertyReference).GenericArguments,
+                                options
                             ))
                         }
                     }
@@ -257,6 +366,7 @@ function parseAssignment (assignment: Assignment, options: TransformSettings) {
             }
 
             const expr = b.tsTypeAliasDeclaration(id, value)
+            expr.typeParameters = createTypeParameterDeclaration(assignment.GenericParameters)
             expr.comments = getAssignmentComments(assignment)
             return exportWithComments(expr)
         }
@@ -264,14 +374,18 @@ function parseAssignment (assignment: Assignment, options: TransformSettings) {
         const props = properties as Property[]
 
         /**
-         * transform CDDL groups like `Extensible = (*text => any)`
+         * transform CDDL groups like `Extensible = (*text => any)` or `Ports = { * 3..255 => int }`
          */
         if (props.length === 1) {
             const prop = props[0]
             const propType = Array.isArray(prop.Type) ? prop.Type : [prop.Type]
-            if (propType.length === 1 && RECORD_KEY_TYPES.has(prop.Name)) {
+            const isExplicitTypedMapKey =
+                isRangeKeyProperty(prop) ||
+                (typeof prop.KeyType === 'string' && RECORD_KEY_TYPES.has(prop.KeyType))
+            if (isExplicitTypedMapKey || (propType.length === 1 && isRecordKeyProperty(prop))) {
                 const value = parseUnionType(assignment, options)
                 const expr = b.tsTypeAliasDeclaration(id, value)
+                expr.typeParameters = createTypeParameterDeclaration(assignment.GenericParameters)
                 expr.comments = getAssignmentComments(assignment)
                 return exportWithComments(expr)
             }
@@ -300,12 +414,8 @@ function parseAssignment (assignment: Assignment, options: TransformSettings) {
                      // Check if it's a choice of types
                      const unionOptions: any[] = []
                      for (const t of mixin.Type) {
-                         let refName: string | undefined
-                         if (typeof t === 'string') refName = t
-                         else if (isNamedGroupReference(t)) refName = t.Value
-                         else refName = (t as any).Value || (t as any).Type
-
-                         if (refName) unionOptions.push(b.tsTypeReference(b.identifier(pascalCase(refName))))
+                         const ref = extractRefTarget(t)
+                         if (ref) unionOptions.push(createTypeReference(ref.name, ref.genericArgs, options))
                      }
                      if (unionOptions.length > 0) {
                         intersections.push(b.tsParenthesizedType(b.tsUnionType(unionOptions)))
@@ -323,25 +433,8 @@ function parseAssignment (assignment: Assignment, options: TransformSettings) {
                         if (choiceProps.length > 1) { // It's a choice within the mixin group
                             const unionOptions: any[] = []
                             for (const option of choiceProps) {
-                                let refName: string | undefined
-                                const type = option.Type
-                                if (typeof type === 'string') refName = type
-                                else if (isNamedGroupReference(type)) refName = type.Value
-                                else if (Array.isArray(type) && type[0]) {
-                                     const first = type[0]
-                                     if (isNamedGroupReference(first)) refName = first.Value
-                                     else if (isUnNamedProperty(first)) {
-                                         if (isNamedGroupReference(first.Type)) refName = first.Type.Value
-                                         else if (isGroup(first.Type) && first.Type.Properties && first.Type.Properties.length === 1) {
-                                            // Handle case where group reference is wrapped deeply
-                                            const subProp = first.Type.Properties[0] as Property
-                                            if (isNamedGroupReference(subProp.Type)) refName = subProp.Type.Value
-                                         }
-                                     }
-                                     if (!refName) refName = (first as any).Value || (first as any).Type
-                                }
-
-                                if (refName) unionOptions.push(b.tsTypeReference(b.identifier(pascalCase(refName))))
+                                const ref = extractRefTarget(option.Type)
+                                if (ref) unionOptions.push(createTypeReference(ref.name, ref.genericArgs, options))
                             }
                             if (unionOptions.length > 0) {
                                 choices.push(b.tsParenthesizedType(b.tsUnionType(unionOptions)))
@@ -350,29 +443,17 @@ function parseAssignment (assignment: Assignment, options: TransformSettings) {
                         }
 
                         for (const option of choiceProps) {
-                            let refName: string | undefined
+                            let refTarget: { name: string, genericArgs?: (PropertyType | PropertyType[])[] } | undefined
                             const type = option.Type
 
                             if (typeof type === 'string') {
-                                refName = type
+                                refTarget = { name: type }
                             } else if (Array.isArray(type)) {
                                 if (type.length > 1) {
-                                  // console.log('DEBUG: Found array length > 1', JSON.stringify(type, null, 2))
                                     const unionChoices: any[] = []
                                     for (const t of type) {
-                                        let name: string | undefined
-                                        if (typeof t === 'string') name = t
-                                        else if (isNamedGroupReference(t)) name = t.Value
-                                        else if (isUnNamedProperty(t)) {
-                                            if (isNamedGroupReference(t.Type)) name = t.Type.Value
-                                            else if (isGroup(t.Type) && t.Type.Properties && t.Type.Properties.length === 1) {
-                                                const subProp = t.Type.Properties[0] as Property
-                                                if (isNamedGroupReference(subProp.Type)) name = subProp.Type.Value
-                                            }
-                                        }
-                                        if (!name) name = (t as any).Value || (t as any).Type
-
-                                        if (name) unionChoices.push(b.tsTypeReference(b.identifier(pascalCase(name))))
+                                        const ref = extractRefTarget(t)
+                                        if (ref) unionChoices.push(createTypeReference(ref.name, ref.genericArgs, options))
                                     }
 
                                     if (unionChoices.length > 0) {
@@ -385,23 +466,8 @@ function parseAssignment (assignment: Assignment, options: TransformSettings) {
                                   if (nested.length > 1) {
                                        const unionChoices: any[] = []
                                        for (const t of nested) {
-                                          let name: string | undefined
-                                          if (typeof t === 'string') name = t
-                                          else if (isNamedGroupReference(t)) name = t.Value
-                                          else if (isUnNamedProperty(t)) {
-                                              if (isNamedGroupReference(t.Type)) name = t.Type.Value
-                                              else if (isGroup(t.Type) && t.Type.Properties && t.Type.Properties.length === 1) {
-                                                  const subProp = t.Type.Properties[0] as Property
-                                                  if (isNamedGroupReference(subProp.Type)) name = subProp.Type.Value
-                                              }
-                                              else {
-                                                   // Fallback for wrapped primitive?
-                                                   name = (t.Type as any).Value || (t.Type as any).Type
-                                              }
-                                          }
-                                          if (!name) name = (t as any).Value || (t as any).Type
-
-                                          if (name) unionChoices.push(b.tsTypeReference(b.identifier(pascalCase(name))))
+                                          const ref = extractRefTarget(t)
+                                          if (ref) unionChoices.push(createTypeReference(ref.name, ref.genericArgs, options))
                                       }
                                       if (unionChoices.length > 0) {
                                           choices.push(b.tsParenthesizedType(b.tsUnionType(unionChoices)))
@@ -410,38 +476,19 @@ function parseAssignment (assignment: Assignment, options: TransformSettings) {
                                   }
                                 }
 
-                                const first = type[0]
-                                if (first) {
-                                    if (isNamedGroupReference(first)) {
-                                        refName = first.Value
-                                    } else if (!isGroup(first)) {
-                                          if (isUnNamedProperty(first)) {
-                                              if (isNamedGroupReference(first.Type)) {
-                                                  refName = first.Type.Value
-                                              } else {
-                                                  refName = (first.Type as any).Value || (first.Type as any).Type
-                                              }
-                                          } else {
-                                              refName = (first as any).Value || (first as any).Type
-                                          }
-                                    } else {
-                                          refName = (first as any).Value || (first as any).Type
-                                    }
-                                }
+                                refTarget = extractRefTarget(type)
                             } else if (type && typeof type === 'object') {
                                 if (isGroup(type) && Array.isArray(type.Properties)) {
                                     choices.push(b.tsTypeLiteral(parseObjectType(type.Properties as Property[], options)))
                                     continue
                                 }
-                                refName = isNamedGroupReference(type)
-                                    ? type.Value || type.Type
-                                    : (type as any).Value || (type as any).Type
+                                refTarget = extractRefTarget(type)
                             }
 
-                            // If we found a refName, push it. Note that if this was a choice we handled above, we skip this
-                            if (refName) {
+                            // If we found a refTarget, push it. Note that if this was a choice we handled above, we skip this
+                            if (refTarget) {
                                 choices.push(
-                                    b.tsTypeReference(b.identifier(pascalCase(refName)))
+                                    createTypeReference(refTarget.name, refTarget.genericArgs, options)
                                 )
                             }
                         }
@@ -469,7 +516,7 @@ function parseAssignment (assignment: Assignment, options: TransformSettings) {
                 const value = (groupRef?.Value || (groupRef as any)?.Type) as string
                 if (value) {
                      intersections.push(
-                         b.tsTypeReference(b.identifier(pascalCase(value)))
+                         createTypeReference(value, groupRef?.GenericArguments, options)
                      )
                 }
             }
@@ -487,6 +534,7 @@ function parseAssignment (assignment: Assignment, options: TransformSettings) {
             }
 
             const expr = b.tsTypeAliasDeclaration(id, value)
+            expr.typeParameters = createTypeParameterDeclaration(assignment.GenericParameters)
             expr.comments = getAssignmentComments(assignment)
             return exportWithComments(expr)
         }
@@ -495,6 +543,7 @@ function parseAssignment (assignment: Assignment, options: TransformSettings) {
         const objectType = parseObjectType(props, options)
 
         const expr = b.tsInterfaceDeclaration(id, b.tsInterfaceBody(objectType))
+        expr.typeParameters = createTypeParameterDeclaration(assignment.GenericParameters)
         expr.comments = getAssignmentComments(assignment)
         return exportWithComments(expr)
     }
@@ -515,17 +564,44 @@ function parseAssignment (assignment: Assignment, options: TransformSettings) {
             })
             const value = b.tsArrayType(b.tsParenthesizedType(b.tsUnionType(obj)))
             const expr = b.tsTypeAliasDeclaration(id, value)
+            expr.typeParameters = createTypeParameterDeclaration(assignment.GenericParameters)
+            expr.comments = getAssignmentComments(assignment)
+            return exportWithComments(expr)
+        }
+
+        if (
+            assignment.GenericParameters &&
+            assignment.GenericParameters.length > 0 &&
+            assignment.Values.every((v) => !Array.isArray(v))
+        ) {
+            const values = assignment.Values as Property[]
+            const isSingleUnbounded =
+                values.length === 1 &&
+                (values[0].Occurrence?.n ?? 1) === 0 &&
+                (values[0].Occurrence?.m ?? 1) === Infinity
+
+            const value = isSingleUnbounded
+                ? (() => {
+                    const elemType = buildPropertyUnionTSType(values[0], options)
+                    return b.tsArrayType(wrapArrayElementType(elemType))
+                })()
+                : buildGenericArrayTSType(values, assignment.Name, options)
+
+            const expr = b.tsTypeAliasDeclaration(id, value)
+            expr.typeParameters = createTypeParameterDeclaration(assignment.GenericParameters)
             expr.comments = getAssignmentComments(assignment)
             return exportWithComments(expr)
         }
 
         // Standard array
         const firstType = assignmentValues.Type
-        const obj = Array.isArray(firstType)
-            ? firstType.map((type) => parseUnionType(type, options))
-            : isCDDLArray(firstType)
-                ? firstType.Values.map((val: any) => parseUnionType(Array.isArray(val.Type) ? val.Type[0] : val.Type, options))
-                : [parseUnionType(firstType, options)]
+        const obj = flattenUnionMembers(
+            Array.isArray(firstType)
+                ? firstType.map((type) => parseUnionType(type, options))
+                : isCDDLArray(firstType)
+                    ? firstType.Values.map((val: any) => parseUnionType(Array.isArray(val.Type) ? val.Type[0] : val.Type, options))
+                    : [parseUnionType(firstType, options)]
+        )
 
         const value = b.tsArrayType(
             obj.length === 1
@@ -533,6 +609,7 @@ function parseAssignment (assignment: Assignment, options: TransformSettings) {
                 : b.tsParenthesizedType(b.tsUnionType(obj))
         )
         const expr = b.tsTypeAliasDeclaration(id, value)
+        expr.typeParameters = createTypeParameterDeclaration(assignment.GenericParameters)
         expr.comments = getAssignmentComments(assignment)
         return exportWithComments(expr)
     }
@@ -540,7 +617,124 @@ function parseAssignment (assignment: Assignment, options: TransformSettings) {
     throw new Error(`Unknown assignment type "${(assignment as any).Type}"`)
 }
 
+function buildPropertyUnionTSType (val: Property, options: TransformSettings): any {
+    const rawTypes = Array.isArray(val.Type) ? val.Type : [val.Type]
+    const members = flattenUnionMembers(rawTypes.map((type) => parseUnionType(type, options)))
+    return members.length === 1 ? members[0] : b.tsUnionType(members)
+}
+
+function wrapArrayElementType (elemType: any): any {
+    return elemType && elemType.type === 'TSUnionType'
+        ? b.tsParenthesizedType(elemType)
+        : elemType
+}
+
+const MAX_TUPLE_OCCURRENCE = 32
+
+function buildGenericArrayTSType (
+    values: Property[],
+    assignmentName: string,
+    options: TransformSettings
+): any {
+    const tupleItems: any[] = []
+    let hasRest = false
+    let hasOptional = false
+
+    for (const val of values) {
+        const elemType = buildPropertyUnionTSType(val, options)
+        const n = val.Occurrence?.n ?? 1
+        const m = val.Occurrence?.m ?? 1
+
+        if (n < 0 || m < n) {
+            throw new Error(
+                `Unsupported occurrence range ${n}..${m} in generic array "${assignmentName}"`
+            )
+        }
+
+        if (m === Infinity) {
+            if (hasRest || hasOptional) {
+                throw new Error(
+                    `Unsupported generic array "${assignmentName}": TypeScript tuples cannot express multiple unbounded repetitions or an unbounded repetition after an optional element`
+                )
+            }
+            if (n > MAX_TUPLE_OCCURRENCE) {
+                throw new Error(
+                    `Unsupported occurrence count ${n} in generic array "${assignmentName}"`
+                )
+            }
+            for (let i = 0; i < n; i++) {
+                tupleItems.push(elemType)
+            }
+            tupleItems.push(b.tsRestType(b.tsArrayType(wrapArrayElementType(elemType))))
+            hasRest = true
+            continue
+        }
+
+        if (!Number.isFinite(m) || m > MAX_TUPLE_OCCURRENCE) {
+            throw new Error(
+                `Unsupported occurrence upper bound ${m} in generic array "${assignmentName}"`
+            )
+        }
+
+        if (n > 0 && hasOptional) {
+            throw new Error(
+                `Unsupported generic array "${assignmentName}": TypeScript tuples cannot place a required element after an optional element`
+            )
+        }
+
+        for (let i = 0; i < n; i++) {
+            tupleItems.push(elemType)
+        }
+
+        if (m > n) {
+            if (hasRest) {
+                throw new Error(
+                    `Unsupported generic array "${assignmentName}": TypeScript tuples cannot place an optional element after an unbounded repetition`
+                )
+            }
+            for (let i = n; i < m; i++) {
+                tupleItems.push(b.tsOptionalType(wrapArrayElementType(elemType)))
+            }
+            hasOptional = true
+        }
+    }
+
+    return b.tsTupleType(tupleItems)
+}
+
+function isNumericPropertyName (name: string): boolean {
+    if (name.length === 0) {
+        return false
+    }
+    const num = Number(name)
+    return Number.isFinite(num) && String(num) === name
+}
+
+function dedupeTSTypes (types: TSTypeKind[]): TSTypeKind[] {
+    const seen = new Set<string>()
+    const unique: TSTypeKind[] = []
+    for (const typeNode of types) {
+        const key = print(typeNode).code
+        if (seen.has(key)) {
+            continue
+        }
+        seen.add(key)
+        unique.push(typeNode)
+    }
+    return unique
+}
+
 function parseObjectType (props: Property[], options: TransformSettings): ObjectBody {
+    const namedPropInfo: { isNumeric: boolean, types: TSTypeKind[] }[] = []
+    const pendingIndexes: {
+        slotIndex: number
+        prop: Property
+        keyIdentifier: types.namedTypes.Identifier
+        isNumericIndex: boolean
+        baseMembers: TSTypeKind[]
+        comments: string[]
+    }[] = []
+
     const propItems: ObjectBody = []
     for (const prop of props) {
         /**
@@ -563,21 +757,21 @@ function parseObjectType (props: Property[], options: TransformSettings): Object
 
         if (isExtensibleRecordProperty(prop)) {
             const keyIdentifier = b.identifier('key')
-            keyIdentifier.typeAnnotation = b.tsTypeAnnotation(NATIVE_TYPES[prop.Name])
+            const keyTSType = getRecordKeyTSType(prop)
+            const isNumericIndex = keyTSType.type === 'TSNumberKeyword'
+            keyIdentifier.typeAnnotation = b.tsTypeAnnotation(keyTSType)
 
-            const indexSignature = b.tsIndexSignature(
-                [keyIdentifier],
-                b.tsTypeAnnotation(
-                    b.tsUnionType([
-                        ...cddlType.map((t) => parseUnionType(t, options)),
-                        b.tsUndefinedKeyword()
-                    ])
-                )
-            )
-            indexSignature.comments = comments.length
-                ? [b.commentBlock(`*\n *${comments.join('\n *')}\n `)]
-                : []
-            propItems.push(indexSignature)
+            const baseMembers = flattenUnionMembers(cddlType.map((t) => parseUnionType(t, options)))
+            const slotIndex = propItems.length
+            propItems.push(null as unknown as ObjectBody[number])
+            pendingIndexes.push({
+                slotIndex,
+                prop,
+                keyIdentifier,
+                isNumericIndex,
+                baseMembers,
+                comments
+            })
             continue
         }
 
@@ -602,11 +796,53 @@ function parseObjectType (props: Property[], options: TransformSettings): Object
             throw new Error(`Couldn't parse property ${JSON.stringify(t)}`)
         })
 
-        const typeAnnotation = b.tsTypeAnnotation(b.tsUnionType(type))
+        const flattenedTypes = flattenUnionMembers(type)
+        namedPropInfo.push({
+            isNumeric: isNumericPropertyName(prop.Name),
+            types: flattenedTypes
+        })
+
+        const typeAnnotation = b.tsTypeAnnotation(b.tsUnionType(flattenedTypes))
         const isOptional = prop.Occurrence.n === 0
         const propSignature = b.tsPropertySignature(id, typeAnnotation, isOptional)
         propSignature.comments = comments.length ? [b.commentBlock(`*\n *${comments.join('\n *')}\n `)] : []
         propItems.push(propSignature)
+    }
+
+    for (const pending of pendingIndexes) {
+        const { slotIndex, prop, keyIdentifier, isNumericIndex, baseMembers, comments } = pending
+        const hasTopType = baseMembers.some(
+            (member) => member.type === 'TSAnyKeyword' || member.type === 'TSUnknownKeyword'
+        )
+        const hasTypeRef = baseMembers.some((member) => member.type === 'TSTypeReference')
+        const shouldWidenForNamedProps =
+            !hasTopType &&
+            (typeof prop.KeyType === 'string' || isNumericIndex || !hasTypeRef)
+
+        const compatibleNamedTypes = shouldWidenForNamedProps
+            ? namedPropInfo
+                .filter((info) => (!isNumericIndex || info.isNumeric))
+                .flatMap((info) => info.types)
+            : []
+
+        const indexValueMembers = dedupeTSTypes([
+            ...baseMembers,
+            ...compatibleNamedTypes,
+            b.tsUndefinedKeyword()
+        ])
+
+        const indexSignature = b.tsIndexSignature(
+            [keyIdentifier],
+            b.tsTypeAnnotation(
+                indexValueMembers.length === 1
+                    ? indexValueMembers[0]
+                    : b.tsUnionType(indexValueMembers)
+            )
+        )
+        indexSignature.comments = comments.length
+            ? [b.commentBlock(`*\n *${comments.join('\n *')}\n `)]
+            : []
+        propItems[slotIndex] = indexSignature
     }
 
     return propItems
@@ -664,6 +900,10 @@ function parseNativeTypeWithOperator (t: NativeTypeWithOperator): TSTypeKind | u
     return NATIVE_TYPES[t.Type]
 }
 
+function flattenUnionMembers (members: TSTypeKind[]): TSTypeKind[] {
+    return members.flatMap((member) => member.type === 'TSUnionType' ? member.types : [member])
+}
+
 function parseUnionType (t: PropertyType | Assignment, options: TransformSettings): TSTypeKind {
     if (typeof t === 'string') {
         if (!NATIVE_TYPES[t]) {
@@ -678,8 +918,6 @@ function parseUnionType (t: PropertyType | Assignment, options: TransformSetting
         return nativeType
     } else if ((t as any).Type && typeof (t as any).Type === 'string' && NATIVE_TYPES[(t as any).Type]) {
         return NATIVE_TYPES[(t as any).Type]
-    } else if (isNativeTypeWithOperator(t) && NATIVE_TYPES[(t.Type as any).Type]) {
-        return NATIVE_TYPES[(t.Type as any).Type]
     } else if (isPropertyReference(t) && t.Value === 'null' && !isLiteralWithValue(t)) {
         // a bare `null` reference is the null type; a quoted "null" is a string literal
         return b.tsNullKeyword()
@@ -730,14 +968,17 @@ function parseUnionType (t: PropertyType | Assignment, options: TransformSetting
             }
 
             /**
-             * {*text => text} which will be transformed to `Record<string, string>`
+             * {*text => text} or {* 3..255 => int} which will be transformed to `Record<string, string>` / `Record<number, number>`
              */
-            if (prop.length === 1 && RECORD_KEY_TYPES.has((prop[0] as Property).Name)) {
+            if (prop.length === 1 && isRecordKeyProperty(prop[0] as Property)) {
+                const recordProp = prop[0] as Property
+                const valTypes = Array.isArray(recordProp.Type) ? recordProp.Type : [recordProp.Type]
+                const parsedVals = flattenUnionMembers(valTypes.map((vt) => parseUnionType(vt, options)))
                 return b.tsTypeReference(
                     b.identifier('Record'),
                     b.tsTypeParameterInstantiation([
-                        NATIVE_TYPES[(prop[0] as Property).Name],
-                        parseUnionType(((prop[0] as Property).Type as PropertyType[])[0], options)
+                        getRecordKeyTSType(recordProp),
+                        parsedVals.length === 1 ? parsedVals[0] : b.tsUnionType(parsedVals)
                     ])
                 )
             }
@@ -747,12 +988,15 @@ function parseUnionType (t: PropertyType | Assignment, options: TransformSetting
              */
             return b.tsTypeLiteral(parseObjectType(t.Properties as Property[], options))
         } else if (isNamedGroupReference(t)) {
-            return b.tsTypeReference(
-                b.identifier(pascalCase(t.Value))
+            return createTypeReference(
+                t.Value,
+                (t as PropertyReference).GenericArguments,
+                options
             )
         }
     throw new Error(`Unknown group type: ${JSON.stringify(t)}`)
     } else if (isLiteralWithValue(t)) {
+        if (t.IsBytes) return NATIVE_TYPES.bstr
         if (typeof t.Value === 'string') return b.tsLiteralType(b.stringLiteral(t.Value))
         if (typeof t.Value === 'number') return b.tsLiteralType(b.numericLiteral(t.Value))
         if (typeof t.Value === 'boolean') return b.tsLiteralType(b.booleanLiteral(t.Value))
@@ -760,15 +1004,14 @@ function parseUnionType (t: PropertyType | Assignment, options: TransformSetting
         if (t.Value === null) return b.tsNullKeyword()
         throw new Error(`Unsupported literal type: ${JSON.stringify(t)}`)
     } else if (isCDDLArray(t)) {
-        const types = ((t as Array).Values[0] as Property).Type as PropertyType[]
-        const typedTypes = (Array.isArray(types) ? types : [types]).map((val) => {
-            if (typeof val === 'string' && NATIVE_TYPES[val]) {
-                return NATIVE_TYPES[val]
-            }
-            return b.tsTypeReference(
-                b.identifier(pascalCase((val as any).Value as string))
-            )
-        })
+        const firstVal = (t as Array).Values[0] as Property | undefined
+        if (!firstVal) {
+            return b.tsArrayType(NATIVE_TYPES.any)
+        }
+        const types = firstVal.Type as PropertyType | PropertyType[]
+        const typedTypes = flattenUnionMembers(
+            (Array.isArray(types) ? types : [types]).map((val) => parseUnionType(val, options))
+        )
 
         if (typedTypes.length > 1) {
             return b.tsArrayType(b.tsParenthesizedType(b.tsUnionType(typedTypes)))
@@ -780,12 +1023,14 @@ function parseUnionType (t: PropertyType | Assignment, options: TransformSetting
         return b.tsArrayType(typedTypes[0])
     } else if (isRange(t)) {
         return b.tsNumberKeyword()
-    } else if (isNativeTypeWithOperator(t) && isNamedGroupReference(t.Type)) {
-        /**
-         * e.g. ?pointerType: input.PointerType .default "mouse"
-         */
-        const referenceValue = pascalCase(t.Type.Value)
-        return b.tsTypeReference(b.identifier(referenceValue))
+    } else if (isNativeTypeWithOperator(t)) {
+        if (Array.isArray(t.Type) && t.Type.length > 0) {
+            const members = flattenUnionMembers(t.Type.map((item) => parseUnionType(item, options)))
+            return members.length === 1 ? members[0] : b.tsUnionType(members)
+        }
+        if (!Array.isArray(t.Type)) {
+            return parseUnionType(t.Type as PropertyType, options)
+        }
     }
 
     throw new Error(`Unknown union type: ${JSON.stringify(t)}`)
